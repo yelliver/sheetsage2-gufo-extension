@@ -1,8 +1,15 @@
+// The local-key chord spelling here is a C++ port of
+// chord_spelling_sheetsage2.py from the SheetSage2 snapshot
+// (https://huggingface.co/m-a-p/SheetSage2), whose repository is tagged
+// cc-by-nc-4.0; this repository carries the same license. See
+// THIRD_PARTY_NOTICES.md.
+
 #include "notation.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <cstdlib>
 #include <map>
 #include <numeric>

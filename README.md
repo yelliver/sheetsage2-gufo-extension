@@ -16,7 +16,10 @@ turns an existing recording back into that same artifact.
   and the full ABC score all match exactly.
 - FP32 end-to-end on HIP ( gfx1151 / Strix Halo ); no quantization — Q8_0
   measurably corrupts chords.
-- The weights are CC BY-NC 4.0, like gufo's official yue2.
+- The source is CC BY-NC 4.0: the ported tokenizer tables and chord
+  spelling derive from upstream SheetSage2 code, which has no separate
+  license and whose repository is tagged `cc-by-nc-4.0`. The weights are
+  CC BY-NC 4.0, like gufo's official yue2. See `THIRD_PARTY_NOTICES.md`.
 
 ## Build
 
@@ -29,8 +32,10 @@ tools/windows/vs-env.cmd cmake --build --preset windows-release --target gufo
 ```
 
 On Linux, `cmake --preset release -DGUFO_EXTENSION_DIRS=/path/to/this/repo`
-the same way. The HIP engine needs the ROCm SDK; the CPU-only part of the
-extension builds without it.
+the same way; the 0.1.0 release is built and benchmarked on Windows only
+(`platforms` in `extension.json`), so the Linux build is untested. The HIP
+engine needs the ROCm SDK; the CPU-only part of the extension builds
+without it.
 
 ## Use
 
@@ -57,3 +62,11 @@ Flat extension layout: the engine (`*.cpp`, `hip/`), the official-pipeline
 reference scripts and fixtures (`reference/`), the tests (`tests/`), the
 weight lock (`models.lock.json`) and the manifest (`extension.json`,
 `extension.cmake`). Quality and benchmark evidence lives in `docs/`.
+
+## License
+
+CC BY-NC 4.0 (see `LICENSE`). The ported tokenizer tables and chord
+spelling derive from the upstream SheetSage2 code, which has no separate
+license of its own and whose repository is tagged `cc-by-nc-4.0`; this
+repository matches that tag. Third-party sources and their terms are
+listed in `THIRD_PARTY_NOTICES.md`.

@@ -2,12 +2,11 @@
   "schema": 1,
   "name": "sheetsage2",
   "version": "0.1.0",
-  "api_version": ">= 0.3.0",
+  "api_version": ">= 0.3.141",
   "entry": "sheetsage2_register",
   "registration_target": "gufo_sheetsage2",
   "depends": [],
   "platforms": [
-    "linux",
     "windows"
   ],
   "providers": [
