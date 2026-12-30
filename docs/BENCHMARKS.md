@@ -1,8 +1,8 @@
 # SheetSage2 benchmarks
 
-All tables are from 2026-12-30, Windows 11 on gfx1151 (Strix Halo), ROCm
-10.1, FP32, a `windows-release` build of gufo main with the sheetsage2
-extension module installed from this repository (`gufo extension install`),
+All tables are from 2026-12-31, Windows 11 on gfx1151 (Strix Halo), ROCm
+10.1, FP32, a `windows-release` build of gufo main (b11c6cfd) with this
+repository linked as the sheetsage2 extension source (revision d43b4b0),
 measured with the `gufo transcribe` CLI, one fresh process per run. The engine
 is the extension's HIP runtime, not a built-in model. [Quality](QUALITY.md) ·
 [Numbers](benchmarks.json)
@@ -19,17 +19,17 @@ measured.
 The 10 s clip is the oracle fixture `reference/oracle_input.wav`; the 146.8 s
 song is `test-song-24k.wav`, a 24 kHz mono conversion of a full song, kept
 outside the repository with the raw run data. Both fit one 300 s window, so
-the encoder stage is the fixed cost of the window — 9.3 s for both clips — and
+the encoder stage is the fixed cost of the window — 9.1 s for both clips — and
 the decoder scales with the score: 100 generated tokens for the clip, 1431 for
 the song. RTF is the request wall time over the audio length, lower is better;
-real-time speed is its inverse. The first timed song run was an outlier (42.7 s
-wall against 23.1 and 22.2); the median of the three discards it.
+real-time speed is its inverse. The three timed runs per clip agree within
+0.6 s of wall time, so no run was excluded.
 
 <!-- bench:single-request -->
 | Audio length (s) | Median request (ms) | Real-time factor (x) | Real-time speed (x) | Audio encoder (ms) | Text prefill and generation (ms) |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 10.00 | 14,571.00 | 1.46 | 0.69 | 9,491.23 | 641.15 |
-| 146.80 | 23,100.00 | 0.16 | 6.35 | 8,835.61 | 8,778.64 |
+| 10.00 | 14,083.00 | 1.41 | 0.71 | 9,147.20 | 667.18 |
+| 146.80 | 22,036.00 | 0.15 | 6.66 | 9,129.35 | 8,827.06 |
 <!-- /bench -->
 
 ## Concurrent requests
@@ -55,7 +55,7 @@ median over the six timed runs — not server readiness.
 <!-- bench:loading -->
 | Variant | Ready (s) |
 | --- | ---: |
-| FP32 | 4.33 |
+| FP32 | 4.00 |
 <!-- /bench -->
 
 Memory is not measured: the CLI process exits with the request, so no resident

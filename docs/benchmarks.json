@@ -42,10 +42,10 @@
     }
   },
   "runs": {
-    "gufo-2026-12-30-b11c6cfd-cli": {
+    "gufo-2026-12-31-b11c6cfd-cli": {
       "engine": "gufo",
       "version": "b11c6cfd3f8cf3c53bd61da8873d888451217421",
-      "date": "2026-12-30",
+      "date": "2026-12-31",
       "build": "windows-release",
       "command": [
         "gufo",
@@ -61,10 +61,10 @@
       ],
       "notes": [
         "gufo transcribe on the FP32 safetensors checkpoints (SheetSage2 fc5537d1, MERT-v2-FullSong 2c4d36a0), one fresh process per run: one warm-up and three timed runs per clip, medians of the three",
-        "gufo is main with the sheetsage2 extension module installed from this repository's source; the engine is the extension's HIP runtime, not a built-in model",
+        "gufo is main with this repository linked as the sheetsage2 extension source; the engine is the extension's HIP runtime, not a built-in model",
         "the request wall time includes process start and the model load; the stage times (audio_encode_s, text_generation_s) are the result JSON's timings, which exclude the load",
         "the 10.0 s clip is the oracle fixture reference/oracle_input.wav; the 146.8 s song is test-song-24k.wav, a 24 kHz mono conversion of a full song; both fit one 300 s window, so the encoder stage is constant and the decoder scales with the tokens",
-        "the first timed song run was an outlier (42.7 s wall against 23.1 and 22.2); the median of the three discards it",
+        "the three timed runs per clip are tight (wall spread under 0.6 s); no run was excluded",
         "the page cache was not dropped between runs",
         "loading: median of load_ms over the six timed runs; the runtime's own model load, not server readiness",
         "first_text_s is not measured: the CLI path is not streamed"
@@ -73,7 +73,7 @@
       "extension": {
         "name": "sheetsage2",
         "version": "0.1.0",
-        "revision": "ea916751781063b59aad1b0910a752585f63b1a9"
+        "revision": "d43b4b0dd70221edd97aa210f6d47041ed963aa2"
       }
     }
   },
@@ -103,23 +103,23 @@
           "status": "measured",
           "metrics": {
             "request_median_s": {
-              "value": 14.571,
+              "value": 14.083,
               "n": 3
             },
             "rtf": {
-              "value": 1.4571
+              "value": 1.4083
             },
             "realtime_speed_x": {
-              "value": 0.686295
+              "value": 0.710076
             },
             "audio_encode_s": {
-              "value": 9.4912333
+              "value": 9.147204
             },
             "text_generation_s": {
-              "value": 0.6411462
+              "value": 0.6671802
             }
           },
-          "run": "gufo-2026-12-30-b11c6cfd-cli"
+          "run": "gufo-2026-12-31-b11c6cfd-cli"
         },
         {
           "engine": "gufo",
@@ -129,23 +129,23 @@
           "status": "measured",
           "metrics": {
             "request_median_s": {
-              "value": 23.1,
+              "value": 22.036,
               "n": 3
             },
             "rtf": {
-              "value": 0.15736
+              "value": 0.15011
             },
             "realtime_speed_x": {
-              "value": 6.354978
+              "value": 6.661826
             },
             "audio_encode_s": {
-              "value": 8.8356134
+              "value": 9.1293533
             },
             "text_generation_s": {
-              "value": 8.7786351
+              "value": 8.8270573
             }
           },
-          "run": "gufo-2026-12-30-b11c6cfd-cli"
+          "run": "gufo-2026-12-31-b11c6cfd-cli"
         }
       ]
     },
@@ -218,12 +218,12 @@
           "status": "measured",
           "metrics": {
             "load_ready_s": {
-              "value": 4.3286,
+              "value": 4.003,
               "digits": 2,
               "n": 6
             }
           },
-          "run": "gufo-2026-12-30-b11c6cfd-cli"
+          "run": "gufo-2026-12-31-b11c6cfd-cli"
         }
       ]
     },
