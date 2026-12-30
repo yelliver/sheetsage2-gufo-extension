@@ -1,0 +1,111 @@
+{
+  "schema": 1,
+  "name": "sheetsage2",
+  "version": "0.1.0",
+  "api_version": ">= 0.3.0",
+  "entry": "sheetsage2_register",
+  "registration_target": "gufo_sheetsage2",
+  "depends": [],
+  "platforms": [
+    "linux",
+    "windows"
+  ],
+  "providers": [
+    {
+      "id": "sheetsage2",
+      "capability": "speech_recognition",
+      "keys": [
+        "safetensors:sheetsage2",
+        "safetensors:SheetSage2Model"
+      ],
+      "model_ids": [
+        "sheetsage2"
+      ],
+      "target": "gufo_sheetsage2_hip",
+      "entry": "sheetsage2_provider_register"
+    }
+  ],
+  "options": [
+    {
+      "name": "--mert-model",
+      "type": "path",
+      "commands": [
+        "serve asr",
+        "transcribe"
+      ],
+      "providers": [
+        "sheetsage2"
+      ],
+      "help": "MERT-v2-FullSong encoder directory (default: mert/ in the model, else MERT-v2-FullSong beside it)"
+    }
+  ],
+  "models": [
+    {
+      "id": "sheetsage2",
+      "provider": "sheetsage2",
+      "license": "cc-by-nc-4.0",
+      "description": "SheetSage2 music score transcription: MERT-v2-FullSong encoder plus the notation decoder, official safetensors, audio to ABC",
+      "components": [
+        {
+          "role": "weights",
+          "option": "--model",
+          "install": "required",
+          "entry": ".",
+          "source": {
+            "hf": "m-a-p/SheetSage2",
+            "revision": "fc5537d158e6045d5f45b3410c831fce638ca4c1"
+          }
+        },
+        {
+          "role": "mert",
+          "option": "--mert-model",
+          "install": "required",
+          "entry": ".",
+          "source": {
+            "hf": "m-a-p/MERT-v2-FullSong",
+            "revision": "2c4d36a053fa7c7c3f94a681c829b33f1994eb2e"
+          }
+        }
+      ]
+    }
+  ],
+  "targets": {
+    "gufo_sheetsage2": {
+      "requires": []
+    },
+    "gufo_sheetsage2_hip": {
+      "requires": [
+        "hip"
+      ]
+    },
+    "sheetsage2_cpu_test": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    },
+    "sheetsage2_hip_oracle_test": {
+      "requires": [
+        "hip",
+        "testing"
+      ],
+      "role": "test"
+    }
+  },
+  "production_paths": {
+    "include": [
+      "**/*.cpp",
+      "**/*.h",
+      "**/*.hpp",
+      "**/*.hip",
+      "extension.*",
+      "models.lock.json"
+    ],
+    "exclude": [
+      "tests/",
+      "functional/",
+      "tools/",
+      "fixtures/"
+    ]
+  }
+}

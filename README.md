@@ -1,0 +1,59 @@
+# SheetSage2 for gufo
+
+Music audio to an editable ABC score — melody, chords, beats, key and
+structure — with the [SheetSage2](https://huggingface.co/m-a-p/SheetSage2)
+model: a MERT-v2-FullSong encoder with a LoRA notation decoder head, served
+by [gufo](https://github.com/gufo-org/gufo) as a source extension.
+
+This is the transcription direction of the YuE2 flow: gufo's yue2 writes a
+song from a style and lyrics and accepts an ABC `score` as input; SheetSage2
+turns an existing recording back into that same artifact.
+
+## Status
+
+- Oracle-exact against the official Python pipeline on two fixtures (a 10 s
+  clip and a 146.8 s song): mel frontend, encoder memory, generated tokens
+  and the full ABC score all match exactly.
+- FP32 end-to-end on HIP ( gfx1151 / Strix Halo ); no quantization — Q8_0
+  measurably corrupts chords.
+- The weights are CC BY-NC 4.0, like gufo's official yue2.
+
+## Build
+
+With a gufo checkout (Windows recipe per `BUILD-WINDOWS.md`):
+
+```powershell
+python tools/windows/check_extension_packages.py --extension-dir C:/src/sheetsage2-gufo-extension
+tools/windows/vs-env.cmd cmake --preset windows-release -DGUFO_EXTENSION_DIRS=C:/src/sheetsage2-gufo-extension
+tools/windows/vs-env.cmd cmake --build --preset windows-release --target gufo
+```
+
+On Linux, `cmake --preset release -DGUFO_EXTENSION_DIRS=/path/to/this/repo`
+the same way. The HIP engine needs the ROCm SDK; the CPU-only part of the
+extension builds without it.
+
+## Use
+
+```sh
+gufo transcribe -m <SheetSage2 snapshot> --mert-model <MERT-v2-FullSong snapshot> song.wav
+gufo serve asr   # then POST /v1/audio/transcriptions, model id "sheetsage2"
+```
+
+`gufo model install sheetsage2` fetches both pinned snapshots (revisions in
+`models.lock.json`).
+
+## Tests
+
+- `sheetsage2_cpu_test` — tokenizer tables, grammar and ABC rendering;
+  needs no weights.
+- `sheetsage2_hip_oracle_test` — exact-match oracle against the official
+  pipeline outputs. Needs `SHEETSAGE2_ORACLE_DIR` (official outputs),
+  `SHEETSAGE2_MODEL_DIR` and `SHEETSAGE2_MERT_DIR`; exits 77 (skip) without
+  them. See `reference/` for the official-pipeline scripts.
+
+## Layout
+
+Flat extension layout: the engine (`*.cpp`, `hip/`), the official-pipeline
+reference scripts and fixtures (`reference/`), the tests (`tests/`), the
+weight lock (`models.lock.json`) and the manifest (`extension.json`,
+`extension.cmake`). Quality and benchmark evidence lives in `docs/`.

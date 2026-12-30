@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "name": "sheetsage2",
+  "target": "gufo_sheetsage2",
+  "kind": "static",
+  "purpose": "SheetSage2 score transcription: the notation tokenizer sidecar tables, the event grammar, ABC rendering, the safetensors loading and the MERT-v2 encoder with the notation decoder runtime.",
+  "consumers": [],
+  "checks": []
+}
