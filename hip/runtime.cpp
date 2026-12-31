@@ -8,12 +8,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <tuple>
 #include <vector>
 
+#include <gufo/ext/cancellable_gate.hpp>
 #include <gufo/ext/memory_need.hpp>
 #include "audio.hpp"
 #include "config.hpp"
@@ -62,7 +62,7 @@ class SheetSage2Runtime::Impl {
         throw std::invalid_argument(
             "SheetSage2 mel features must fill one window");
       }
-      Encode(mel);
+      Encode(mel, {});
       RequireHip(hipStreamSynchronize(stream), "encoder sync");
       out->resize(t_frames * head.hidden);
       RequireHip(hipMemcpy(out->data(), memory,
@@ -202,8 +202,13 @@ class SheetSage2Runtime::Impl {
     *result = {};
     const Clock::time_point total_begin = Clock::now();
     const Clock::time_point lock_begin = Clock::now();
-    std::unique_lock<std::mutex> lock(transcribe_mutex);
+    // One request at a time; a queued one can be cancelled while it waits.
+    const auto lease = gate.Acquire(is_cancelled, error);
     result->timings.queue_ms = Milliseconds(lock_begin, Clock::now());
+    if (!lease) {
+      result->timings.total_ms = Milliseconds(total_begin, Clock::now());
+      return false;
+    }
 
     bool invalid_audio = false;
     try {
@@ -274,7 +279,7 @@ class SheetSage2Runtime::Impl {
             Milliseconds(mel_begin, Clock::now());
 
         const Clock::time_point encode_begin = Clock::now();
-        Encode(mel_features);
+        Encode(mel_features, is_cancelled);
         PrepareDecoder();
         // The encoder launches are asynchronous; drain them here so the
         // encoder phase carries its GPU time and the decoder is not charged
@@ -438,7 +443,12 @@ class SheetSage2Runtime::Impl {
     }
   }
 
-  void Encode(const std::vector<float>& mel) {
+  // The launches are asynchronous, so cancellation is only useful once the GPU
+  // has caught up: drain the stream every few layers and check there.
+  static constexpr std::size_t kLayersPerCheck = 4;
+
+  void Encode(const std::vector<float>& mel,
+              const ext::CancellationCheck& is_cancelled) {
     RequireHip(hipMemcpy(mel_dev, mel.data(), mel.size() * sizeof(float),
                          hipMemcpyHostToDevice),
                "hipMemcpy mel");
@@ -499,6 +509,10 @@ class SheetSage2Runtime::Impl {
     float* mix_x = x;  // the subsampled state, weight mix_weights[0]
     LaunchScaleAdd(mixed, mix_x, mix_weights[0], t_frames * hidden, stream);
     for (std::size_t l = 0; l < mert.layers; l++) {
+      if (is_cancelled && l % kLayersPerCheck == 0) {
+        RequireHip(hipStreamSynchronize(stream), "encoder sync");
+        CheckCancellation(is_cancelled);
+      }
       const MertLayerWeights& layer = mert_w.layers[l];
       // FFN 1 at half scale. The expansion lives in w3: w2 carries the layer
       // input state of the first conformer layer and must survive to its
@@ -720,7 +734,7 @@ class SheetSage2Runtime::Impl {
   HeadWeights head_w;
   std::vector<float> mix_weights;
   std::string device_name;
-  std::mutex transcribe_mutex;
+  gufo::core::CancellableGate gate;
 
   hipStream_t stream{nullptr};
   Blas blas;
