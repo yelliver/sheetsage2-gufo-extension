@@ -15,6 +15,9 @@ namespace gufo::models::sheetsage2::hip {
 struct RuntimeOptions {
   /// Leaves the chord symbols out of the score; both melodies stay.
   bool melody_only{false};
+  /// Runs the encoder's weight projections in BF16 instead of FP32. Attention
+  /// scores, norms and the decoder stay FP32.
+  bool bf16{false};
 };
 
 /// The SheetSage2 transcription runtime: the bundled MERT-v2-FullSong encoder

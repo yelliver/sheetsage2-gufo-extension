@@ -52,6 +52,10 @@ accepted for OpenAI clients that always send them, and have no effect.
 Add `--melody-only` to leave chord symbols out of the score, for example to
 write a cover with your own harmony.
 
+`--bf16` is experimental: it runs the encoder's weight projections in BF16,
+the precision the upstream scores were measured with, and keeps the rest in
+FP32. Its speed and accuracy on a GPU are not measured yet.
+
 The result text is the ABC score. JSON results (`verbose_json`, or `--format
 json`) add:
 

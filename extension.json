@@ -48,6 +48,18 @@
         "sheetsage2"
       ],
       "help": "Leave chord symbols out of the ABC score; keep the vocal and instrumental melodies"
+    },
+    {
+      "name": "--bf16",
+      "type": "boolean",
+      "commands": [
+        "serve asr",
+        "transcribe"
+      ],
+      "providers": [
+        "sheetsage2"
+      ],
+      "help": "Experimental: run the encoder's weight projections in BF16 (default: FP32)"
     }
   ],
   "models": [

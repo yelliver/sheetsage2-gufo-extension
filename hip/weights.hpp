@@ -28,6 +28,9 @@ class WeightStore {
   void Reserve(std::size_t count) { blob_.reserve(count); }
   /// Stages a copy of `values` under `name`; a second Stage replaces it.
   void Stage(std::string name, std::vector<float> values);
+  /// Stages `values` rounded to BF16, two to a float slot; Device() then
+  /// points at the packed BF16 values.
+  void StageBf16(std::string name, std::span<const float> values);
   /// The staged host values, valid until Upload.
   [[nodiscard]] std::span<const float> Host(std::string_view name) const;
   /// One hipMalloc for every staged tensor; frees the host staging.
@@ -121,11 +124,12 @@ struct HeadWeights {
 /// Stages the MERT encoder into `store`: the 24 attention projections with
 /// the SheetSage2 LoRA terms merged in, the resampling kernels permuted to
 /// the frame-major pair layout, every other tensor as released. The mel
-/// frontend tables come back on the host for ComputeMel.
+/// frontend tables come back on the host for ComputeMel. With `bf16` the
+/// weights of the encoder's projections are staged as packed BF16.
 bool LoadMert(const SafetensorsFile& mert, const SafetensorsFile& head,
               const MertConfig& config, float lora_scale,
               std::size_t lora_rank, WeightStore* store,
-              MelTables* mel_tables, std::string* error);
+              MelTables* mel_tables, std::string* error, bool bf16 = false);
 
 /// Stages the SheetSage2 head into `store`. `encoder` gives the MERT hidden
 /// width the encoder projection reads.

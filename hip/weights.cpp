@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <exception>
 #include <initializer_list>
 #include <stdexcept>
@@ -13,6 +14,8 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+#include "hip/bf16.hpp"
 
 namespace gufo::models::sheetsage2::hip {
 namespace {
@@ -27,6 +30,16 @@ void Stage(const SafetensorsFile& file, WeightStore* store,
            std::string_view name,
            std::initializer_list<std::uint64_t> shape) {
   store->Stage(std::string(name), ReadHost(file, name, shape));
+}
+
+// Stages the weight of an encoder projection in the precision it runs in.
+void StageMatrix(WeightStore* store, std::string name,
+                 std::vector<float> values, bool bf16) {
+  if (bf16) {
+    store->StageBf16(std::move(name), values);
+  } else {
+    store->Stage(std::move(name), std::move(values));
+  }
 }
 
 // W += scale * B @ A over the staged projection, threaded over the output
@@ -71,7 +84,7 @@ void MergeLora(std::vector<float>& w, const std::vector<float>& a,
 void StageProjection(const SafetensorsFile& mert, const SafetensorsFile& head,
                      WeightStore* store, std::string_view name,
                      std::size_t out, std::size_t in, std::size_t rank,
-                     float scale) {
+                     float scale, bool bf16) {
   const std::string weight = std::string(name) + ".weight";
   std::vector<float> w = ReadHost(mert, weight, {out, in});
   const std::string adapter = "adapter." + std::string(name);
@@ -80,7 +93,7 @@ void StageProjection(const SafetensorsFile& mert, const SafetensorsFile& head,
   const std::vector<float> b =
       ReadHost(head, adapter + ".lora_B.weight", {out, rank});
   MergeLora(w, a, b, out, in, rank, scale);
-  store->Stage(weight, std::move(w));
+  StageMatrix(store, weight, std::move(w), bf16);
   Stage(mert, store, std::string(name) + ".bias", {out});
 }
 
@@ -105,6 +118,16 @@ void WeightStore::Stage(std::string name, std::vector<float> values) {
   const std::size_t offset = blob_.size();
   blob_.insert(blob_.end(), values.begin(), values.end());
   entries_[std::move(name)] = Entry{offset, values.size()};
+}
+
+void WeightStore::StageBf16(std::string name, std::span<const float> values) {
+  std::vector<float> packed((values.size() + 1) / 2);
+  auto* bytes = reinterpret_cast<std::byte*>(packed.data());
+  for (std::size_t i = 0; i < values.size(); i++) {
+    const std::uint16_t bits = Bf16FromFloat(values[i]);
+    std::memcpy(bytes + i * sizeof(bits), &bits, sizeof(bits));
+  }
+  Stage(std::move(name), std::move(packed));
 }
 
 std::span<const float> WeightStore::Host(std::string_view name) const {
@@ -163,8 +186,13 @@ std::size_t StagedFloats(const SafetensorsFile& mert,
 bool LoadMert(const SafetensorsFile& mert, const SafetensorsFile& head,
               const MertConfig& config, float lora_scale,
               std::size_t lora_rank, WeightStore* store,
-              MelTables* mel_tables, std::string* error) {
+              MelTables* mel_tables, std::string* error, bool bf16) {
   try {
+    const auto stage_matrix =
+        [&](const std::string& name,
+            std::initializer_list<std::uint64_t> shape) {
+          StageMatrix(store, name, ReadHost(mert, name, shape), bf16);
+        };
     const std::size_t hidden = config.hidden;
     const std::size_t inter = config.intermediate;
     const std::size_t mel_bins = config.mel_bins;
@@ -202,8 +230,8 @@ bool LoadMert(const SafetensorsFile& mert, const SafetensorsFile& head,
             }
           }
         }
-        store->Stage(block + ".resampling_layer.2.weight",
-                     std::move(permuted));
+        StageMatrix(store, block + ".resampling_layer.2.weight",
+                    std::move(permuted), bf16);
       }
       for (std::size_t d = 0;
            d < static_cast<std::size_t>(config.subsampling_depths[i]); d++) {
@@ -215,12 +243,11 @@ bool LoadMert(const SafetensorsFile& mert, const SafetensorsFile& head,
         Stage(mert, store, layer + ".depthwise_block.1.bias", {out});
         Stage(mert, store, layer + ".pointwise_block.0.weight", {out});
         Stage(mert, store, layer + ".pointwise_block.0.bias", {out});
-        Stage(mert, store, layer + ".pointwise_block.1.weight", {wide, out});
+        stage_matrix(layer + ".pointwise_block.1.weight", {wide, out});
         Stage(mert, store, layer + ".pointwise_block.1.bias", {wide});
         Stage(mert, store, layer + ".pointwise_block.3.weight", {1, 1, wide});
         Stage(mert, store, layer + ".pointwise_block.3.bias", {1, 1, wide});
-        Stage(mert, store, layer + ".pointwise_block.4.weight",
-              {out, wide});
+        stage_matrix(layer + ".pointwise_block.4.weight", {out, wide});
         Stage(mert, store, layer + ".pointwise_block.4.bias", {out});
       }
     }
@@ -229,35 +256,35 @@ bool LoadMert(const SafetensorsFile& mert, const SafetensorsFile& head,
       const std::string layer = "layers." + std::to_string(l);
       Stage(mert, store, layer + ".ffn1_layer_norm.weight", {hidden});
       Stage(mert, store, layer + ".ffn1_layer_norm.bias", {hidden});
-      Stage(mert, store, layer + ".ffn1.w_1.weight", {inter, hidden});
+      stage_matrix(layer + ".ffn1.w_1.weight", {inter, hidden});
       Stage(mert, store, layer + ".ffn1.w_1.bias", {inter});
-      Stage(mert, store, layer + ".ffn1.w_2.weight", {hidden, inter});
+      stage_matrix(layer + ".ffn1.w_2.weight", {hidden, inter});
       Stage(mert, store, layer + ".ffn1.w_2.bias", {hidden});
       Stage(mert, store, layer + ".attn_layer_norm.weight", {hidden});
       Stage(mert, store, layer + ".attn_layer_norm.bias", {hidden});
       for (const char* projection :
            {"query_proj", "key_proj", "value_proj", "out_proj"}) {
         StageProjection(mert, head, store, layer + ".attn." + projection,
-                        hidden, hidden, lora_rank, lora_scale);
+                        hidden, hidden, lora_rank, lora_scale, bf16);
       }
       Stage(mert, store, layer + ".conv_module.layer_norm.weight",
             {hidden});
       Stage(mert, store, layer + ".conv_module.layer_norm.bias", {hidden});
-      Stage(mert, store, layer + ".conv_module.conv_block.1.weight",
-            {2 * hidden, hidden, 1});
+      stage_matrix(layer + ".conv_module.conv_block.1.weight",
+                   {2 * hidden, hidden, 1});
       Stage(mert, store, layer + ".conv_module.conv_block.3.weight",
             {hidden, 1, config.depthwise_kernel});
       Stage(mert, store, layer + ".conv_module.conv_block.4.1.weight",
             {hidden});
       Stage(mert, store, layer + ".conv_module.conv_block.4.1.bias",
             {hidden});
-      Stage(mert, store, layer + ".conv_module.conv_block.6.weight",
-            {hidden, hidden, 1});
+      stage_matrix(layer + ".conv_module.conv_block.6.weight",
+                   {hidden, hidden, 1});
       Stage(mert, store, layer + ".ffn2_layer_norm.weight", {hidden});
       Stage(mert, store, layer + ".ffn2_layer_norm.bias", {hidden});
-      Stage(mert, store, layer + ".ffn2.w_1.weight", {inter, hidden});
+      stage_matrix(layer + ".ffn2.w_1.weight", {inter, hidden});
       Stage(mert, store, layer + ".ffn2.w_1.bias", {inter});
-      Stage(mert, store, layer + ".ffn2.w_2.weight", {hidden, inter});
+      stage_matrix(layer + ".ffn2.w_2.weight", {hidden, inter});
       Stage(mert, store, layer + ".ffn2.w_2.bias", {hidden});
       Stage(mert, store, layer + ".final_layer_norm.weight", {hidden});
       Stage(mert, store, layer + ".final_layer_norm.bias", {hidden});
