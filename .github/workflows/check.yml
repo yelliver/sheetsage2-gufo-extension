@@ -1,0 +1,56 @@
+name: Extension checks
+
+on:
+  pull_request:
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+jobs:
+  host:
+    name: Tokenizer tables and notation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the extension
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check that the tables match their generator
+        run: |
+          python3 reference/generate_tables.py
+          git diff --exit-code
+
+      # These sources need neither gufo nor ROCm. sheetsage2_cpu_test also
+      # reads JSON through gufo, so it runs in a gufo build.
+      - name: Compare notation with the reference
+        run: |
+          g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -I. \
+            grammar.cpp notation.cpp tokenizer_tables.cpp tests/notation_test.cpp \
+            -o notation_test
+          ./notation_test tests/fixtures/notation_golden.txt
+
+  benchmarks:
+    name: Check benchmarks for the registry
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the extension
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out the registry
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: gufo-org/gufo-extension
+          path: .registry
+          persist-credentials: false
+
+      - name: Check docs/benchmarks.json
+        run: |
+          set -euo pipefail
+          name=$(python3 -c 'import json; print(json.load(open("extension.json"))["name"])')
+          version=$(python3 -c 'import json; print(json.load(open("extension.json"))["version"])')
+          python3 .registry/tools/registry.py benchmarks docs/benchmarks.json "$name" "$version"
