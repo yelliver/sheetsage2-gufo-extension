@@ -294,6 +294,30 @@ __global__ void WriteCacheRowKernel(const float* src, float* dst,
   dst[(head * max_out + row) * head_dim + d] = src[index];
 }
 
+__global__ void WriteCacheRowsKernel(const float* src, float* dst,
+                                     std::size_t row, std::size_t count,
+                                     std::size_t max_out, std::size_t head_dim,
+                                     std::size_t heads) {
+  const std::size_t index =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  const std::size_t width = heads * head_dim;
+  if (index >= count * width) {
+    return;
+  }
+  const std::size_t r = index / width;
+  const std::size_t head = index % width / head_dim;
+  const std::size_t d = index % head_dim;
+  dst[(head * max_out + row + r) * head_dim + d] = src[index];
+}
+
+__global__ void CausalMaskKernel(float* scores, std::size_t size) {
+  const std::size_t index =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (index < size * size && index % size > index / size) {
+    scores[index] = -INFINITY;
+  }
+}
+
 }  // namespace
 
 void LaunchLayerNorm(const float* x, const float* w, const float* b, float* y,
@@ -404,6 +428,23 @@ void LaunchWriteCacheRow(const float* src, float* dst, std::size_t row,
                         dim3(kThreads), 0, stream>>>(src, dst, row, max_out,
                                                      head_dim, heads);
   RequireHip(hipGetLastError(), "cache row");
+}
+
+void LaunchWriteCacheRows(const float* src, float* dst, std::size_t row,
+                          std::size_t count, std::size_t max_out,
+                          std::size_t head_dim, std::size_t heads,
+                          hipStream_t stream) {
+  WriteCacheRowsKernel<<<dim3(static_cast<unsigned>(
+                             Blocks(count * heads * head_dim))),
+                         dim3(kThreads), 0, stream>>>(src, dst, row, count,
+                                                      max_out, head_dim, heads);
+  RequireHip(hipGetLastError(), "cache rows");
+}
+
+void LaunchCausalMask(float* scores, std::size_t size, hipStream_t stream) {
+  CausalMaskKernel<<<dim3(static_cast<unsigned>(Blocks(size * size))),
+                     dim3(kThreads), 0, stream>>>(scores, size);
+  RequireHip(hipGetLastError(), "causal mask");
 }
 
 __global__ void RowDotKernel(const float* __restrict__ a,
