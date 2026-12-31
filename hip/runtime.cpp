@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -17,6 +18,7 @@
 #include <gufo/ext/memory_need.hpp>
 #include "audio.hpp"
 #include "config.hpp"
+#include "export.hpp"
 #include "grammar.hpp"
 #include "hip/blas.hpp"
 #include "hip/kernels.hpp"
@@ -253,6 +255,11 @@ class SheetSage2Runtime::Impl {
       const double length = head.window_seconds;
       std::vector<std::uint32_t> task_prefix = TaskPrefix();
       std::vector<NotEvent> stitched;
+      // What the result lacks, for the client.
+      std::string missing;
+      const auto note = [&missing](const std::string& reason) {
+        missing += (missing.empty() ? "" : "; ") + reason;
+      };
       double start = 0.0, accepted = 0.0;
       for (std::size_t index = 0;; index++) {
         CheckCancellation(is_cancelled);
@@ -306,8 +313,11 @@ class SheetSage2Runtime::Impl {
 
         const Clock::time_point generate_begin = Clock::now();
         std::vector<std::uint32_t> tokens, generated;
-        Generate(prefix, stop_time, request.max_new_tokens, is_cancelled,
-                 &tokens, &generated);
+        if (!Generate(prefix, stop_time, request.max_new_tokens, is_cancelled,
+                      &tokens, &generated)) {
+          note("window " + std::to_string(index + 1) +
+               " reached the token limit; the rest of its music is missing");
+        }
         result->timings.text_decoder_ms +=
             Milliseconds(generate_begin, Clock::now());
         result->prompt_tokens += prefix.size();
@@ -340,9 +350,26 @@ class SheetSage2Runtime::Impl {
       result->generated_token_count = result->generated_ids.size();
       std::string abc, render_error;
       if (!RenderAbc(stitched, duration, false, &abc, &render_error)) {
-        throw std::runtime_error(render_error);
+        // The events are still good without a score, as in the reference. The
+        // reason goes out as an ABC comment, so plain text shows it too.
+        abc = "% No ABC score: " + render_error + "\n";
+        note("no ABC score: " + render_error);
       }
       result->text = std::move(abc);
+      result->decoded = EventsTsv(stitched);
+      result->report_raw_model_text = true;
+      for (SongSection& section : SongSections(stitched, duration)) {
+        result->segments.push_back(
+            {section.start, section.end, std::move(section.label), std::nullopt});
+      }
+      if (!result->segments.empty()) {
+        result->segment_timestamp_source =
+            ext::TranscriptionTimestampSource::kNative;
+      }
+      if (!missing.empty()) {
+        result->incomplete = true;
+        result->timestamp_failure_reason = std::move(missing);
+      }
       result->sample_rate = kSampleRate;
       result->timings.total_ms = Milliseconds(total_begin, Clock::now());
       ext::TranscriptionDeviceProof proof;
@@ -663,7 +690,8 @@ class SheetSage2Runtime::Impl {
                  head.vocabulary, 1, 1.0F, stream);
   }
 
-  void Generate(const std::vector<std::uint32_t>& prefix, double stop_time,
+  /// Returns false when the token budget ran out before the stream ended.
+  bool Generate(const std::vector<std::uint32_t>& prefix, double stop_time,
                 std::size_t max_new_tokens,
                 const ext::CancellationCheck& is_cancelled,
                 std::vector<std::uint32_t>* tokens,
@@ -721,10 +749,12 @@ class SheetSage2Runtime::Impl {
         break;
       }
     }
-    if (tokens->back() != kEosToken) {
-      tokens->push_back(kEosToken);
-      generated->push_back(kEosToken);
+    if (tokens->back() == kEosToken) {
+      return true;
     }
+    tokens->push_back(kEosToken);
+    generated->push_back(kEosToken);
+    return false;
   }
 
   HeadConfig head;

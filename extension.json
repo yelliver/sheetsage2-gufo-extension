@@ -89,6 +89,12 @@
       ],
       "role": "test"
     },
+    "sheetsage2_export_test": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    },
     "sheetsage2_hip_oracle_test": {
       "requires": [
         "hip",
