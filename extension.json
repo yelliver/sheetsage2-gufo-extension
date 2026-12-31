@@ -97,6 +97,10 @@
       "role": "test"
     }
   },
+  "licenses": [
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md"
+  ],
   "production_paths": {
     "include": [
       "**/*.cpp",
