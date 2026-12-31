@@ -29,11 +29,12 @@ The two fixtures:
 - the 146.8 s song is `test-song-24k.wav`, a 24 kHz mono conversion of a 48 kHz
   stereo song that ffmpeg itself made.
 
-Both fit one 300 s window, so the oracle exercises one window each;
-multi-window stitching and the overlap prefix reconstruction stay outside the
-gates. The renderer's key and chord spelling is also its own logic rather than
-the compiled-in sidecar tables — the exact ABC match on both fixtures is the
-only gate on it.
+Both fit one 300 s window, so the oracle exercises one window each.
+`sheetsage2_notation_test` compares multi-window stitching and the overlap
+prefix with the official Python code on synthetic token streams; no real song
+longer than one window is gated yet. The renderer's key and chord spelling is also its own logic rather than
+the compiled-in sidecar tables; the exact ABC match on both fixtures and on
+the synthetic songs gates it.
 
 The `gufo transcribe` CLI through the installed module reproduces the official
 score byte-for-byte on both fixtures (the ABC comparison ignores trailing
