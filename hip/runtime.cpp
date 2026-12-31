@@ -80,6 +80,9 @@ class SheetSage2Runtime::Impl {
   }
 
   ~Impl() {
+    if (cast_buf != nullptr) {
+      (void)hipFree(cast_buf);
+    }
     for (float* buffer : {mel_dev, w1, w2, w3, q_buf, k_buf, v_buf, attn_out,
                           mixed, state, scores, memory, inv_freq, grn_mag,
                           grn_mean, dec_h, dec_q, dec_k, dec_v, dec_att,
@@ -138,7 +141,7 @@ class SheetSage2Runtime::Impl {
     }
     store.Reserve(StagedFloats(*mert_file, *head_file));
     if (!LoadMert(*mert_file, *head_file, mert, head.lora_scale,
-                  head.lora_rank, &store, &mel, error)) {
+                  head.lora_rank, &store, &mel, error, options.bf16)) {
       return false;
     }
     if (!LoadHead(*head_file, head, mert, &store, error)) {
@@ -421,11 +424,16 @@ class SheetSage2Runtime::Impl {
                 2 * head.heads * max_out * head_dim) +
            6 * head.hidden + head.intermediate +
            head.heads * std::max(max_out, t_frames) + head.vocabulary +
-           mert.hidden / mert.heads / 2;
+           mert.hidden / mert.heads / 2 +
+           (options.bf16 ? t_mel * mert.hidden / 2 : 0);
   }
 
   void ActivateBuffers() {
     const std::size_t head_dim = head.hidden / head.heads;
+    if (options.bf16) {
+      // The widest projection input, the first ConvNeXt expansion.
+      cast_buf = Allocate<std::uint16_t>(t_mel * mert.hidden);
+    }
     mel_dev = Allocate<float>(t_mel * mert.mel_bins);
     w1 = Allocate<float>(t_mel * mert.hidden);
     w2 = Allocate<float>(t_mel * mert.hidden);
@@ -475,6 +483,23 @@ class SheetSage2Runtime::Impl {
     }
   }
 
+  // Linear for the encoder's own weights, which LoadMert stages in BF16 when
+  // that is on: the input is rounded on the way in, the output stays FP32.
+  void Project(std::size_t rows, std::size_t out, std::size_t in,
+               const float* x, const float* w, const float* bias, float* y) {
+    if (!options.bf16) {
+      Linear(rows, out, in, x, w, bias, y);
+      return;
+    }
+    LaunchCastBf16(x, cast_buf, rows * in, stream);
+    blas.GemmBf16(HIPBLAS_OP_T, HIPBLAS_OP_N, out, rows, in,
+                  reinterpret_cast<const std::uint16_t*>(w), in, cast_buf, in,
+                  y, out);
+    if (bias != nullptr) {
+      LaunchAddBias(y, bias, y, rows, out, stream);
+    }
+  }
+
   // The launches are asynchronous, so cancellation is only useful once the GPU
   // has caught up: drain the stream every few layers and check there.
   static constexpr std::size_t kLayersPerCheck = 4;
@@ -503,9 +528,7 @@ class SheetSage2Runtime::Impl {
         LaunchLayerNorm(x, sub.rs_ln_w, sub.rs_ln_b, w1, rows, in, sub_eps,
                         stream);
         // The pair view: consecutive frame pairs become merged rows.
-        blas.Gemm(HIPBLAS_OP_T, HIPBLAS_OP_N, out, rows / 2, 2 * in, 1.0F,
-                  sub.rs_w, 2 * in, w1, 2 * in, 0.0F, w2, out);
-        LaunchAddBias(w2, sub.rs_b, w2, rows / 2, out, stream);
+        Project(rows / 2, out, 2 * in, w1, sub.rs_w, sub.rs_b, w2);
         x = w2;
         rows /= 2;
         channels = out;
@@ -519,14 +542,14 @@ class SheetSage2Runtime::Impl {
         LaunchLayerNorm(w1, layer.ln_w, layer.ln_b, w1, rows, channels,
                         sub_eps, stream);
         float* wide = block == 0 ? w2 : w3;
-        Linear(rows, 4 * channels, channels, w1, layer.up_w, layer.up_b,
+        Project(rows, 4 * channels, channels, w1, layer.up_w, layer.up_b,
                wide);
         LaunchGeluErf(wide, rows * 4 * channels, stream);
         LaunchGrnMagnitudes(wide, grn_mag, rows, 4 * channels, stream);
         LaunchGrnMean(grn_mag, grn_mean, 4 * channels, stream);
         LaunchGrnApply(wide, grn_mag, grn_mean, layer.grn_w, layer.grn_b,
                        wide, rows, 4 * channels, stream);
-        Linear(rows, channels, 4 * channels, wide, layer.down_w, layer.down_b,
+        Project(rows, channels, 4 * channels, wide, layer.down_w, layer.down_b,
                q_buf);
         LaunchAddResidual(x, q_buf, rows * channels, stream);
       }
@@ -551,16 +574,16 @@ class SheetSage2Runtime::Impl {
       // residual additions.
       LaunchLayerNorm(mix_x, layer.ffn1_ln_w, layer.ffn1_ln_b, w1, t_frames,
                       hidden, eps, stream);
-      Linear(t_frames, inter, hidden, w1, layer.ffn1_w1, layer.ffn1_b1, w3);
+      Project(t_frames, inter, hidden, w1, layer.ffn1_w1, layer.ffn1_b1, w3);
       LaunchGeluErf(w3, t_frames * inter, stream);
-      Linear(t_frames, hidden, inter, w3, layer.ffn1_w2, layer.ffn1_b2, w1);
+      Project(t_frames, hidden, inter, w3, layer.ffn1_w2, layer.ffn1_b2, w1);
       LaunchScaleAdd(mix_x, w1, 0.5F, t_frames * hidden, stream);
       // Self attention with rotary positions over the whole window.
       LaunchLayerNorm(mix_x, layer.attn_ln_w, layer.attn_ln_b, w1, t_frames,
                       hidden, eps, stream);
-      Linear(t_frames, hidden, hidden, w1, layer.q_w, layer.q_b, q_buf);
-      Linear(t_frames, hidden, hidden, w1, layer.k_w, layer.k_b, k_buf);
-      Linear(t_frames, hidden, hidden, w1, layer.v_w, layer.v_b, v_buf);
+      Project(t_frames, hidden, hidden, w1, layer.q_w, layer.q_b, q_buf);
+      Project(t_frames, hidden, hidden, w1, layer.k_w, layer.k_b, k_buf);
+      Project(t_frames, hidden, hidden, w1, layer.v_w, layer.v_b, v_buf);
       const std::size_t heads = mert.heads;
       const std::size_t head_dim = hidden / heads;
       LaunchRope(q_buf, t_frames, heads, head_dim, inv_freq, stream);
@@ -576,29 +599,26 @@ class SheetSage2Runtime::Impl {
                   1.0F, v_buf + h * head_dim, hidden, scores, t_frames, 0.0F,
                   attn_out + h * head_dim, hidden);
       }
-      Linear(t_frames, hidden, hidden, attn_out, layer.o_w, layer.o_b, w1);
+      Project(t_frames, hidden, hidden, attn_out, layer.o_w, layer.o_b, w1);
       LaunchAddResidual(mix_x, w1, t_frames * hidden, stream);
       // The conv module: gate, depthwise, norm, gelu, project.
       LaunchLayerNorm(mix_x, layer.conv_ln_w, layer.conv_ln_b, w1, t_frames,
                       hidden, eps, stream);
-      blas.Gemm(HIPBLAS_OP_T, HIPBLAS_OP_N, 2 * hidden, t_frames, hidden,
-                1.0F, layer.conv_pw1, hidden, w1, hidden, 0.0F, w3,
-                2 * hidden);
+      Project(t_frames, 2 * hidden, hidden, w1, layer.conv_pw1, nullptr, w3);
       LaunchGlu(w3, q_buf, t_frames, hidden, stream);
       LaunchDepthwise(q_buf, layer.conv_dw, nullptr, k_buf, t_frames, hidden,
                       static_cast<int>(mert.depthwise_kernel), stream);
       LaunchLayerNorm(k_buf, layer.conv_dw_ln_w, layer.conv_dw_ln_b, k_buf,
                       t_frames, hidden, eps, stream);
       LaunchGeluErf(k_buf, t_frames * hidden, stream);
-      blas.Gemm(HIPBLAS_OP_T, HIPBLAS_OP_N, hidden, t_frames, hidden, 1.0F,
-                layer.conv_pw2, hidden, k_buf, hidden, 0.0F, w1, hidden);
+      Project(t_frames, hidden, hidden, k_buf, layer.conv_pw2, nullptr, w1);
       LaunchAddResidual(mix_x, w1, t_frames * hidden, stream);
       // FFN 2 at half scale, then the layer norm whose output is the state.
       LaunchLayerNorm(mix_x, layer.ffn2_ln_w, layer.ffn2_ln_b, w1, t_frames,
                       hidden, eps, stream);
-      Linear(t_frames, inter, hidden, w1, layer.ffn2_w1, layer.ffn2_b1, w3);
+      Project(t_frames, inter, hidden, w1, layer.ffn2_w1, layer.ffn2_b1, w3);
       LaunchGeluErf(w3, t_frames * inter, stream);
-      Linear(t_frames, hidden, inter, w3, layer.ffn2_w2, layer.ffn2_b2, w1);
+      Project(t_frames, hidden, inter, w3, layer.ffn2_w2, layer.ffn2_b2, w1);
       LaunchScaleAdd(mix_x, w1, 0.5F, t_frames * hidden, stream);
       LaunchLayerNorm(mix_x, layer.final_ln_w, layer.final_ln_b, state,
                       t_frames, hidden, eps, stream);
@@ -870,6 +890,7 @@ class SheetSage2Runtime::Impl {
   std::size_t t_frames{0};
   std::size_t max_out{5120};
 
+  std::uint16_t* cast_buf{nullptr};  ///< BF16 projection inputs; opt-in.
   float *mel_dev{nullptr}, *w1{nullptr}, *w2{nullptr}, *w3{nullptr};
   float *q_buf{nullptr}, *k_buf{nullptr}, *v_buf{nullptr}, *attn_out{nullptr};
   float *mixed{nullptr}, *state{nullptr}, *scores{nullptr}, *memory{nullptr};

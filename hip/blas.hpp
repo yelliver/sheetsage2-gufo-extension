@@ -4,12 +4,13 @@
 #include <hipblas/hipblas.h>
 
 #include <cstddef>
+#include <cstdint>
 
 namespace gufo::models::sheetsage2::hip {
 
-/// The FP32 hipBLAS handle of the whole pipeline. The official checkpoint and
-/// the verified reference both compute in float32, so the plain Sgemm entry
-/// point is exact and no BF16 plan cache is needed. Every call runs on the
+/// The hipBLAS handle of the whole pipeline. The verified reference computes
+/// in float32 through the plain Sgemm entry point; GemmBf16 serves the opt-in
+/// BF16 encoder. Every call runs on the
 /// stream bound at construction; throws std::runtime_error on failure.
 ///
 /// Only matrices go through hipBLAS: rocBLAS on gfx1151 has no loadable FP32
@@ -34,6 +35,12 @@ class Blas {
             std::size_t m, std::size_t n, std::size_t k, float alpha,
             const float* a, std::size_t lda, const float* b, std::size_t ldb,
             float beta, float* c, std::size_t ldc) const;
+
+  /// C = op(A) op(B) with BF16 inputs, computed and written in FP32.
+  void GemmBf16(hipblasOperation_t trans_a, hipblasOperation_t trans_b,
+                std::size_t m, std::size_t n, std::size_t k,
+                const std::uint16_t* a, std::size_t lda, const std::uint16_t* b,
+                std::size_t ldb, float* c, std::size_t ldc) const;
 
  private:
   hipblasHandle_t handle_{nullptr};

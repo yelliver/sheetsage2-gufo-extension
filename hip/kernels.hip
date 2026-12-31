@@ -1,3 +1,4 @@
+#include "hip/bf16.hpp"
 #include "hip/kernels.hpp"
 
 #if defined(ENGINE_ENABLE_HIP)
@@ -137,6 +138,15 @@ __global__ void GeluErfKernel(float* x, std::size_t total) {
   if (index < total) {
     const float value = x[index];
     x[index] = 0.5F * value * (1.0F + erff(value * 0.70710678118654752440F));
+  }
+}
+
+__global__ void CastBf16Kernel(const float* x, std::uint16_t* y,
+                               std::size_t total) {
+  const std::size_t index =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (index < total) {
+    y[index] = Bf16FromFloat(x[index]);
   }
 }
 
@@ -355,6 +365,13 @@ void LaunchGeluErf(float* x, std::size_t count, hipStream_t stream) {
   GeluErfKernel<<<dim3(static_cast<unsigned>(Blocks(count))), dim3(kThreads),
                   0, stream>>>(x, count);
   RequireHip(hipGetLastError(), "gelu");
+}
+
+void LaunchCastBf16(const float* x, std::uint16_t* y, std::size_t count,
+                    hipStream_t stream) {
+  CastBf16Kernel<<<dim3(static_cast<unsigned>(Blocks(count))), dim3(kThreads),
+                   0, stream>>>(x, y, count);
+  RequireHip(hipGetLastError(), "bf16 cast");
 }
 
 void LaunchGlu(const float* pw, float* y, std::size_t rows, std::size_t cols,
