@@ -460,15 +460,16 @@ class SheetSage2Runtime::Impl {
   // Y[rows][out] = X[rows][in] W^T + bias, the derived row-major pattern:
   // gemm(T, N, out, rows, in, W lda=in, X ldb=in, Y ldc=out). A single row
   // goes through the row-dot kernel instead: rocBLAS on gfx1151 has no
-  // loadable FP32 kernel for a one-column result.
+  // loadable FP32 kernel for a one-column result. That kernel adds the bias
+  // itself, which saves the decoder a launch per projection.
   void Linear(std::size_t rows, std::size_t out, std::size_t in,
               const float* x, const float* w, const float* bias, float* y) {
     if (rows == 1) {
-      LaunchRowDot(w, 0, in, 0, x, 0, in, y, 0, out, 1, 1.0F, stream);
-    } else {
-      blas.Gemm(HIPBLAS_OP_T, HIPBLAS_OP_N, out, rows, in, 1.0F, w, in, x,
-                in, 0.0F, y, out);
+      LaunchRowDot(w, 0, in, 0, x, 0, in, y, 0, out, 1, 1.0F, stream, bias);
+      return;
     }
+    blas.Gemm(HIPBLAS_OP_T, HIPBLAS_OP_N, out, rows, in, 1.0F, w, in, x, in,
+              0.0F, y, out);
     if (bias != nullptr) {
       LaunchAddBias(y, bias, y, rows, out, stream);
     }

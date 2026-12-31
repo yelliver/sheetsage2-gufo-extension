@@ -453,7 +453,7 @@ __global__ void RowDotKernel(const float* __restrict__ a,
                              std::size_t x_head_stride, std::size_t k,
                              float* __restrict__ y,
                              std::size_t y_head_stride, std::size_t rows,
-                             float scale) {
+                             float scale, const float* __restrict__ bias) {
   const std::size_t head = blockIdx.y;
   const std::size_t row =
       static_cast<std::size_t>(blockIdx.x) * 4 + threadIdx.x / 32;
@@ -471,7 +471,8 @@ __global__ void RowDotKernel(const float* __restrict__ a,
     acc += __shfl_xor(acc, offset);
   }
   if (lane == 0) {
-    y[head * y_head_stride + row] = scale * acc;
+    const float dot = scale * acc;
+    y[head * y_head_stride + row] = bias == nullptr ? dot : dot + bias[row];
   }
 }
 
@@ -479,12 +480,13 @@ void LaunchRowDot(const float* a, std::size_t a_head_stride, std::size_t lda,
                   std::size_t col_step, const float* x,
                   std::size_t x_head_stride, std::size_t k, float* y,
                   std::size_t y_head_stride, std::size_t rows,
-                  std::size_t heads, float scale, hipStream_t stream) {
+                  std::size_t heads, float scale, hipStream_t stream,
+                  const float* bias) {
   RowDotKernel<<<dim3(static_cast<unsigned>((rows + 3) / 4),
                       static_cast<unsigned>(heads)),
                  dim3(128), 0, stream>>>(a, a_head_stride, lda, col_step, x,
                                          x_head_stride, k, y, y_head_stride,
-                                         rows, scale);
+                                         rows, scale, bias);
   RequireHip(hipGetLastError(), "row dot");
 }
 
