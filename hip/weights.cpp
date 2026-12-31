@@ -146,6 +146,20 @@ const float* WeightStore::Device(std::string_view name) const {
   return static_cast<const float*>(device_) + found->second.offset;
 }
 
+std::size_t StagedFloats(const SafetensorsFile& mert,
+                         const SafetensorsFile& head) {
+  std::size_t bytes = 0;
+  for (const auto& [name, tensor] : mert.tensors()) {
+    if (!name.starts_with("feature_extractor."))
+      bytes += tensor.bytes;
+  }
+  for (const auto& [name, tensor] : head.tensors()) {
+    if (!name.starts_with("adapter."))
+      bytes += tensor.bytes;
+  }
+  return bytes / sizeof(float);
+}
+
 bool LoadMert(const SafetensorsFile& mert, const SafetensorsFile& head,
               const MertConfig& config, float lora_scale,
               std::size_t lora_rank, WeightStore* store,

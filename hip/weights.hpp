@@ -24,6 +24,8 @@ class WeightStore {
   WeightStore& operator=(const WeightStore&) = delete;
   ~WeightStore();
 
+  /// Makes room for `count` floats, so staging does not regrow the buffer.
+  void Reserve(std::size_t count) { blob_.reserve(count); }
   /// Stages a copy of `values` under `name`; a second Stage replaces it.
   void Stage(std::string name, std::vector<float> values);
   /// The staged host values, valid until Upload.
@@ -110,6 +112,11 @@ struct HeadWeights {
   /// The 25 layer-mix logits, softmaxed by the runtime.
   const float* layer_weight{nullptr};
 };
+
+/// The floats LoadMert and LoadHead stage together: every tensor but the mel
+/// frontend's and the LoRA terms, which are merged.
+[[nodiscard]] std::size_t StagedFloats(const SafetensorsFile& mert,
+                                       const SafetensorsFile& head);
 
 /// Stages the MERT encoder into `store`: the 24 attention projections with
 /// the SheetSage2 LoRA terms merged in, the resampling kernels permuted to
