@@ -181,11 +181,36 @@ You can merge in stages:
 
 Before stage 2, confirm with the owner that #23's behavior change is wanted: a song without a valid score now returns success with `incomplete` set, instead of an error.
 
+## Versions and releases
+
+Do not bump the version in any of the eleven PRs. Release once for several stages, because each release in the gufo registry needs benchmarks measured on its code.
+
+| Merge stage | PRs | Version |
+| --- | --- | --- |
+| 1 | #18, #19 | Stay at 0.1.0, no release |
+| 2 | #20 to #25 | Stay at 0.1.0, no release |
+| 3 | #26, #27 | Release **0.2.0** with stages 1 to 3 |
+| 4 | #28 | Release **0.3.0** if BF16 works; otherwise none |
+
+Before 1.0, gufo bumps the patch number for `fix` and `perf`, and the minor number for `feat` and breaking changes. Stage 2 adds `--melody-only` and changes how a missing score is reported, so the next release is 0.2.0, not 0.1.1.
+
+If #26 or #27 is held up, release 0.2.0 after stage 2, then 0.2.1 once both are merged.
+
+To release, after the owner agrees:
+
+1. Rerun the benchmarks on the merged `main`. Update `docs/benchmarks.json` and `docs/BENCHMARKS.md`.
+2. Open a separate PR titled `chore: release 0.2.0`. It holds the benchmark results, `version` in `extension.json`, and a 0.2.0 entry under Releases in the README. The entry must mention the behavior change in #23.
+3. Check the result with the registry's validator: `python3 tools/registry.py benchmarks <path>/docs/benchmarks.json sheetsage2 0.2.0`, from a `gufo-org/gufo-extension` checkout.
+4. Merge it and tag the merge commit `v0.2.0`.
+5. Open a PR in `gufo-org/gufo-extension` that adds the release to `extensions/sheetsage2.json`.
+
+Do not change code between steps 1 and 4. After measuring, the registry accepts changes only to Markdown files, the benchmark files and the `version` field.
+
 ## After the merge
 
 - [ ] #17: rerun the benchmarks on the merged code and update `docs/benchmarks.json` and `docs/BENCHMARKS.md`. The registry requires them to match the released code. Record device memory too; the code's allocations add up to about 3.56 GiB in FP32.
 - [ ] #12: profile the decoder with gufo's profiler, then decide whether to fuse more kernels.
 - [ ] #16: run `reference/evaluate.py` on annotated 44.1/48 kHz songs and record the results in `docs/QUALITY.md`.
 - [ ] #11: record BF16 speed and accuracy, or close the issue if it does not work.
-- [ ] Update the version and the README's release list when the owner wants a release.
+- [ ] Release as described in [Versions and releases](#versions-and-releases).
 - [ ] Delete `tmp/pr-handoff`.
