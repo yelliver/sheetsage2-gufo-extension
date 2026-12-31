@@ -53,6 +53,8 @@ constexpr double kLookaheadSeconds = 100.0;
 
 class SheetSage2Runtime::Impl {
  public:
+  RuntimeOptions options;
+
   [[nodiscard]] std::size_t MaxOutputTokens() const {
     return head.max_output_tokens;
   }
@@ -349,7 +351,8 @@ class SheetSage2Runtime::Impl {
 
       result->generated_token_count = result->generated_ids.size();
       std::string abc, render_error;
-      if (!RenderAbc(stitched, duration, false, &abc, &render_error)) {
+      if (!RenderAbc(stitched, duration, options.melody_only, &abc,
+                     &render_error)) {
         // The events are still good without a score, as in the reference. The
         // reason goes out as an ABC comment, so plain text shows it too.
         abc = "% No ABC score: " + render_error + "\n";
@@ -787,9 +790,10 @@ class SheetSage2Runtime::Impl {
 
 std::unique_ptr<SheetSage2Runtime> SheetSage2Runtime::Create(
     const std::string& model_root, const std::string& mert_root,
-    std::string* error) {
+    std::string* error, const RuntimeOptions& options) {
   auto runtime = std::unique_ptr<SheetSage2Runtime>(new SheetSage2Runtime());
   runtime->impl_ = std::make_unique<Impl>();
+  runtime->impl_->options = options;
   try {
     if (!runtime->impl_->Create(model_root, mert_root, error)) {
       return nullptr;
