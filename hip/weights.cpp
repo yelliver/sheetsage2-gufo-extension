@@ -66,24 +66,20 @@ void MergeLora(std::vector<float>& w, const std::vector<float>& a,
 }
 
 // Stages one MERT attention projection with the SheetSage2 LoRA terms merged
-// in when the head checkpoint carries them: the adapter tensor names are the
-// projection names under `adapter.`.
+// in: the adapter tensor names are the projection names under `adapter.`. The
+// released adapter has them for every projection, so a missing one throws.
 void StageProjection(const SafetensorsFile& mert, const SafetensorsFile& head,
                      WeightStore* store, std::string_view name,
                      std::size_t out, std::size_t in, std::size_t rank,
                      float scale) {
   const std::string weight = std::string(name) + ".weight";
   std::vector<float> w = ReadHost(mert, weight, {out, in});
-  const std::string adapter_a =
-      "adapter." + std::string(name) + ".lora_A.weight";
-  if (head.Find(adapter_a) != nullptr) {
-    const std::vector<float> a =
-        ReadHost(head, adapter_a, {rank, in});
-    const std::vector<float> b = ReadHost(
-        head, "adapter." + std::string(name) + ".lora_B.weight",
-        {out, rank});
-    MergeLora(w, a, b, out, in, rank, scale);
-  }
+  const std::string adapter = "adapter." + std::string(name);
+  const std::vector<float> a =
+      ReadHost(head, adapter + ".lora_A.weight", {rank, in});
+  const std::vector<float> b =
+      ReadHost(head, adapter + ".lora_B.weight", {out, rank});
+  MergeLora(w, a, b, out, in, rank, scale);
   store->Stage(weight, std::move(w));
   Stage(mert, store, std::string(name) + ".bias", {out});
 }
@@ -148,6 +144,20 @@ const float* WeightStore::Device(std::string_view name) const {
     return nullptr;
   }
   return static_cast<const float*>(device_) + found->second.offset;
+}
+
+std::size_t StagedFloats(const SafetensorsFile& mert,
+                         const SafetensorsFile& head) {
+  std::size_t bytes = 0;
+  for (const auto& [name, tensor] : mert.tensors()) {
+    if (!name.starts_with("feature_extractor."))
+      bytes += tensor.bytes;
+  }
+  for (const auto& [name, tensor] : head.tensors()) {
+    if (!name.starts_with("adapter."))
+      bytes += tensor.bytes;
+  }
+  return bytes / sizeof(float);
 }
 
 bool LoadMert(const SafetensorsFile& mert, const SafetensorsFile& head,

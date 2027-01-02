@@ -8,15 +8,17 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <tuple>
 #include <vector>
 
+#include <gufo/ext/cancellable_gate.hpp>
 #include <gufo/ext/memory_need.hpp>
 #include "audio.hpp"
 #include "config.hpp"
+#include "export.hpp"
 #include "grammar.hpp"
 #include "hip/blas.hpp"
 #include "hip/kernels.hpp"
@@ -51,6 +53,8 @@ constexpr double kLookaheadSeconds = 100.0;
 
 class SheetSage2Runtime::Impl {
  public:
+  RuntimeOptions options;
+
   [[nodiscard]] std::size_t MaxOutputTokens() const {
     return head.max_output_tokens;
   }
@@ -62,7 +66,7 @@ class SheetSage2Runtime::Impl {
         throw std::invalid_argument(
             "SheetSage2 mel features must fill one window");
       }
-      Encode(mel);
+      Encode(mel, {});
       RequireHip(hipStreamSynchronize(stream), "encoder sync");
       out->resize(t_frames * head.hidden);
       RequireHip(hipMemcpy(out->data(), memory,
@@ -132,6 +136,7 @@ class SheetSage2Runtime::Impl {
     if (!mert_file) {
       return false;
     }
+    store.Reserve(StagedFloats(*mert_file, *head_file));
     if (!LoadMert(*mert_file, *head_file, mert, head.lora_scale,
                   head.lora_rank, &store, &mel, error)) {
       return false;
@@ -202,8 +207,13 @@ class SheetSage2Runtime::Impl {
     *result = {};
     const Clock::time_point total_begin = Clock::now();
     const Clock::time_point lock_begin = Clock::now();
-    std::unique_lock<std::mutex> lock(transcribe_mutex);
+    // One request at a time; a queued one can be cancelled while it waits.
+    const auto lease = gate.Acquire(is_cancelled, error);
     result->timings.queue_ms = Milliseconds(lock_begin, Clock::now());
+    if (!lease) {
+      result->timings.total_ms = Milliseconds(total_begin, Clock::now());
+      return false;
+    }
 
     bool invalid_audio = false;
     try {
@@ -247,6 +257,11 @@ class SheetSage2Runtime::Impl {
       const double length = head.window_seconds;
       std::vector<std::uint32_t> task_prefix = TaskPrefix();
       std::vector<NotEvent> stitched;
+      // What the result lacks, for the client.
+      std::string missing;
+      const auto note = [&missing](const std::string& reason) {
+        missing += (missing.empty() ? "" : "; ") + reason;
+      };
       double start = 0.0, accepted = 0.0;
       for (std::size_t index = 0;; index++) {
         CheckCancellation(is_cancelled);
@@ -274,7 +289,7 @@ class SheetSage2Runtime::Impl {
             Milliseconds(mel_begin, Clock::now());
 
         const Clock::time_point encode_begin = Clock::now();
-        Encode(mel_features);
+        Encode(mel_features, is_cancelled);
         PrepareDecoder();
         // The encoder launches are asynchronous; drain them here so the
         // encoder phase carries its GPU time and the decoder is not charged
@@ -300,8 +315,11 @@ class SheetSage2Runtime::Impl {
 
         const Clock::time_point generate_begin = Clock::now();
         std::vector<std::uint32_t> tokens, generated;
-        Generate(prefix, stop_time, request.max_new_tokens, is_cancelled,
-                 &tokens, &generated);
+        if (!Generate(prefix, stop_time, request.max_new_tokens, is_cancelled,
+                      &tokens, &generated)) {
+          note("window " + std::to_string(index + 1) +
+               " reached the token limit; the rest of its music is missing");
+        }
         result->timings.text_decoder_ms +=
             Milliseconds(generate_begin, Clock::now());
         result->prompt_tokens += prefix.size();
@@ -333,10 +351,28 @@ class SheetSage2Runtime::Impl {
 
       result->generated_token_count = result->generated_ids.size();
       std::string abc, render_error;
-      if (!RenderAbc(stitched, duration, false, &abc, &render_error)) {
-        throw std::runtime_error(render_error);
+      if (!RenderAbc(stitched, duration, options.melody_only, &abc,
+                     &render_error)) {
+        // The events are still good without a score, as in the reference. The
+        // reason goes out as an ABC comment, so plain text shows it too.
+        abc = "% No ABC score: " + render_error + "\n";
+        note("no ABC score: " + render_error);
       }
       result->text = std::move(abc);
+      result->decoded = EventsTsv(stitched);
+      result->report_raw_model_text = true;
+      for (SongSection& section : SongSections(stitched, duration)) {
+        result->segments.push_back(
+            {section.start, section.end, std::move(section.label), std::nullopt});
+      }
+      if (!result->segments.empty()) {
+        result->segment_timestamp_source =
+            ext::TranscriptionTimestampSource::kNative;
+      }
+      if (!missing.empty()) {
+        result->incomplete = true;
+        result->timestamp_failure_reason = std::move(missing);
+      }
       result->sample_rate = kSampleRate;
       result->timings.total_ms = Milliseconds(total_begin, Clock::now());
       ext::TranscriptionDeviceProof proof;
@@ -438,7 +474,12 @@ class SheetSage2Runtime::Impl {
     }
   }
 
-  void Encode(const std::vector<float>& mel) {
+  // The launches are asynchronous, so cancellation is only useful once the GPU
+  // has caught up: drain the stream every few layers and check there.
+  static constexpr std::size_t kLayersPerCheck = 4;
+
+  void Encode(const std::vector<float>& mel,
+              const ext::CancellationCheck& is_cancelled) {
     RequireHip(hipMemcpy(mel_dev, mel.data(), mel.size() * sizeof(float),
                          hipMemcpyHostToDevice),
                "hipMemcpy mel");
@@ -499,6 +540,10 @@ class SheetSage2Runtime::Impl {
     float* mix_x = x;  // the subsampled state, weight mix_weights[0]
     LaunchScaleAdd(mixed, mix_x, mix_weights[0], t_frames * hidden, stream);
     for (std::size_t l = 0; l < mert.layers; l++) {
+      if (is_cancelled && l % kLayersPerCheck == 0) {
+        RequireHip(hipStreamSynchronize(stream), "encoder sync");
+        CheckCancellation(is_cancelled);
+      }
       const MertLayerWeights& layer = mert_w.layers[l];
       // FFN 1 at half scale. The expansion lives in w3: w2 carries the layer
       // input state of the first conformer layer and must survive to its
@@ -648,7 +693,8 @@ class SheetSage2Runtime::Impl {
                  head.vocabulary, 1, 1.0F, stream);
   }
 
-  void Generate(const std::vector<std::uint32_t>& prefix, double stop_time,
+  /// Returns false when the token budget ran out before the stream ended.
+  bool Generate(const std::vector<std::uint32_t>& prefix, double stop_time,
                 std::size_t max_new_tokens,
                 const ext::CancellationCheck& is_cancelled,
                 std::vector<std::uint32_t>* tokens,
@@ -706,10 +752,12 @@ class SheetSage2Runtime::Impl {
         break;
       }
     }
-    if (tokens->back() != kEosToken) {
-      tokens->push_back(kEosToken);
-      generated->push_back(kEosToken);
+    if (tokens->back() == kEosToken) {
+      return true;
     }
+    tokens->push_back(kEosToken);
+    generated->push_back(kEosToken);
+    return false;
   }
 
   HeadConfig head;
@@ -720,7 +768,7 @@ class SheetSage2Runtime::Impl {
   HeadWeights head_w;
   std::vector<float> mix_weights;
   std::string device_name;
-  std::mutex transcribe_mutex;
+  gufo::core::CancellableGate gate;
 
   hipStream_t stream{nullptr};
   Blas blas;
@@ -742,9 +790,10 @@ class SheetSage2Runtime::Impl {
 
 std::unique_ptr<SheetSage2Runtime> SheetSage2Runtime::Create(
     const std::string& model_root, const std::string& mert_root,
-    std::string* error) {
+    std::string* error, const RuntimeOptions& options) {
   auto runtime = std::unique_ptr<SheetSage2Runtime>(new SheetSage2Runtime());
   runtime->impl_ = std::make_unique<Impl>();
+  runtime->impl_->options = options;
   try {
     if (!runtime->impl_->Create(model_root, mert_root, error)) {
       return nullptr;

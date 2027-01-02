@@ -36,6 +36,18 @@
         "sheetsage2"
       ],
       "help": "MERT-v2-FullSong encoder directory (default: mert/ in the model, else MERT-v2-FullSong beside it)"
+    },
+    {
+      "name": "--melody-only",
+      "type": "boolean",
+      "commands": [
+        "serve asr",
+        "transcribe"
+      ],
+      "providers": [
+        "sheetsage2"
+      ],
+      "help": "Leave chord symbols out of the ABC score; keep the vocal and instrumental melodies"
     }
   ],
   "models": [
@@ -89,6 +101,12 @@
       ],
       "role": "test"
     },
+    "sheetsage2_export_test": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    },
     "sheetsage2_hip_oracle_test": {
       "requires": [
         "hip",
@@ -97,6 +115,10 @@
       "role": "test"
     }
   },
+  "licenses": [
+    "LICENSE",
+    "THIRD_PARTY_NOTICES.md"
+  ],
   "production_paths": {
     "include": [
       "**/*.cpp",
