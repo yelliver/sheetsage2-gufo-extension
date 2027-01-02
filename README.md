@@ -49,6 +49,9 @@ accepted for OpenAI clients that always send them, and have no effect.
 `gufo model install sheetsage2` fetches both pinned snapshots (revisions in
 `models.lock.json`).
 
+Add `--melody-only` to leave chord symbols out of the score, for example to
+write a cover with your own harmony.
+
 The result text is the ABC score. JSON results (`verbose_json`, or `--format
 json`) add:
 
