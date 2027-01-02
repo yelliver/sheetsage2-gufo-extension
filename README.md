@@ -31,9 +31,8 @@ tools/windows/vs-env.cmd cmake --preset windows-release -DGUFO_EXTENSION_DIRS=C:
 tools/windows/vs-env.cmd cmake --build --preset windows-release --target gufo
 ```
 
-On Linux, `cmake --preset release -DGUFO_EXTENSION_DIRS=/path/to/this/repo`
-the same way; the 0.1.0 release is built and benchmarked on Windows only
-(`platforms` in `extension.json`), so the Linux build is untested. The HIP
+Windows is the only supported platform: `platforms` in `extension.json` lists
+nothing else, so gufo leaves the extension out of a Linux build. The HIP
 engine needs the ROCm SDK; the CPU-only part of the extension builds
 without it.
 
