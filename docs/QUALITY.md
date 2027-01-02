@@ -48,6 +48,10 @@ blank lines, the way the oracle test does), verified 2026-12-30.
 > difference, not a port bug. The oracle gates therefore run on identical
 > 24 kHz mono waveforms, which is why the song fixture is converted first.
 
+`reference/evaluate.py` scores chords and melody notes on annotated songs with
+`mir_eval`, to measure what this difference costs on real files. No results
+are recorded yet.
+
 The MERT code the oracle runs is the pinned repository revision ef3b0e44
 (`mert-pinned`); its weights are byte-identical to the locked 2c4d36a0
 checkpoint (the only diff is an autocast guard, irrelevant in float32), so the
