@@ -32,7 +32,9 @@ class SheetSage2Runtime {
   /// One 24 kHz mono song becomes its ABC score. Windows of the model length
   /// with the overlap and lookahead of the reference, each window prefixed
   /// with the re-encoded events of the overlap, the accepted events stitched
-  /// in time order.
+  /// in time order. The result also carries the sections as segments and the
+  /// events as raw model text. A song without a valid score or cut by the
+  /// token limit succeeds with `incomplete` set and the reason.
   bool Transcribe(const ext::TranscriptionRequest& request,
                   const ext::CancellationCheck& is_cancelled,
                   ext::TranscriptionResult* result, std::string* error);

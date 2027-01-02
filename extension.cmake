@@ -6,6 +6,7 @@ gufo_extension_target(
   SOURCES
     audio.cpp
     config.cpp
+    export.cpp
     grammar.cpp
     notation.cpp
     safetensors.cpp
@@ -80,6 +81,21 @@ if(TARGET sheetsage2_notation_test)
   add_test(NAME sheetsage2.notation COMMAND sheetsage2_notation_test
     "${GUFO_EXTENSION_BUILD_ROOT}/tests/fixtures/notation_golden.txt")
   set_tests_properties(sheetsage2.notation PROPERTIES LABELS "sheetsage2;cpu")
+endif()
+
+gufo_extension_target(
+  NAME sheetsage2_export_test
+  SOURCES
+    tests/export_test.cpp
+  LINK_LIBRARIES
+    gufo_sheetsage2
+    gufo_ext_runtime
+    ${_gufo_sheetsage2_test_libs}
+)
+
+if(TARGET sheetsage2_export_test)
+  add_test(NAME sheetsage2.export COMMAND sheetsage2_export_test)
+  set_tests_properties(sheetsage2.export PROPERTIES LABELS "sheetsage2;cpu")
 endif()
 
 gufo_extension_target(
