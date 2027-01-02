@@ -65,6 +65,22 @@ reference scripts and fixtures (`reference/`), the tests (`tests/`), the
 weight lock (`models.lock.json`) and the manifest (`extension.json`,
 `extension.cmake`). Quality and benchmark evidence lives in `docs/`.
 
+## Support
+
+- Maintainer: [@yelliver](https://github.com/yelliver). Report problems in the
+  [issues](https://github.com/yelliver/sheetsage2-gufo-extension/issues).
+- Gufo: built and benchmarked with revision `b11c6cfd`; needs extension API
+  0.3.141 or later.
+- Platform: Windows on `gfx1151` (Strix Halo).
+- Weights: the pinned snapshots in `models.lock.json`, installed by
+  `gufo model install sheetsage2`.
+- Known gaps: see [quality](docs/QUALITY.md) and
+  [benchmarks](docs/BENCHMARKS.md).
+
+## Releases
+
+- 0.1.0: first version, with FP32 transcription to ABC.
+
 ## License
 
 CC BY-NC 4.0 (see `LICENSE`). The ported tokenizer tables and chord
