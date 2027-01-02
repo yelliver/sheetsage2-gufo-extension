@@ -11,6 +11,12 @@
 
 namespace gufo::models::sheetsage2::hip {
 
+/// Startup choices of the runtime.
+struct RuntimeOptions {
+  /// Leaves the chord symbols out of the score; both melodies stay.
+  bool melody_only{false};
+};
+
 /// The SheetSage2 transcription runtime: the bundled MERT-v2-FullSong encoder
 /// and the notation head, FP32 end to end on HIP, mirroring the verified
 /// reference graph and the official Python model. One instance owns the
@@ -23,7 +29,7 @@ class SheetSage2Runtime {
   /// empty, in which case the encoder is resolved from the model directory.
   [[nodiscard]] static std::unique_ptr<SheetSage2Runtime> Create(
       const std::string& model_root, const std::string& mert_root,
-      std::string* error);
+      std::string* error, const RuntimeOptions& options = {});
   ~SheetSage2Runtime();
 
   SheetSage2Runtime(const SheetSage2Runtime&) = delete;

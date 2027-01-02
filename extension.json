@@ -36,6 +36,18 @@
         "sheetsage2"
       ],
       "help": "MERT-v2-FullSong encoder directory (default: mert/ in the model, else MERT-v2-FullSong beside it)"
+    },
+    {
+      "name": "--melody-only",
+      "type": "boolean",
+      "commands": [
+        "serve asr",
+        "transcribe"
+      ],
+      "providers": [
+        "sheetsage2"
+      ],
+      "help": "Leave chord symbols out of the ABC score; keep the vocal and instrumental melodies"
     }
   ],
   "models": [
