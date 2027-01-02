@@ -32,6 +32,12 @@ jobs:
             -o notation_test
           ./notation_test tests/fixtures/notation_golden.txt
 
+      - name: Test the score-free results
+        run: |
+          g++ -std=c++20 -O1 -g -Wall -Wextra -fsanitize=address,undefined -I. \
+            export.cpp tests/export_test.cpp -o export_test
+          ./export_test
+
   benchmarks:
     name: Check benchmarks for the registry
     runs-on: ubuntu-latest

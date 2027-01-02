@@ -49,6 +49,15 @@ accepted for OpenAI clients that always send them, and have no effect.
 `gufo model install sheetsage2` fetches both pinned snapshots (revisions in
 `models.lock.json`).
 
+The result text is the ABC score. JSON results (`verbose_json`, or `--format
+json`) add:
+
+- `segments`: the sections of the song (verse, chorus, …) with their times;
+- `raw_model_text`: every decoded event with its time, tab-separated;
+- `incomplete` and `timestamp_failure_reason`: set when the token limit cut a
+  window short, or when the events do not form a valid score. In that case the
+  text is one ABC comment with the reason, and the events are still there.
+
 ## Tests
 
 - `sheetsage2_cpu_test` — tokenizer tables, task prefix, timestamp rounding and
@@ -56,6 +65,8 @@ accepted for OpenAI clients that always send them, and have no effect.
 - `sheetsage2_notation_test` — grammar, window stitching and ABC rendering
   against the official Python code, on synthetic token streams; needs no
   weights. `reference/generate_golden.py` writes its fixture.
+- `sheetsage2_export_test` — timed sections and the event listing; needs no
+  weights.
 - `sheetsage2_hip_oracle_test` — exact-match oracle against the official
   pipeline outputs. Needs `SHEETSAGE2_ORACLE_DIR` (official outputs),
   `SHEETSAGE2_MODEL_DIR` and `SHEETSAGE2_MERT_DIR`; exits 77 (skip) without
