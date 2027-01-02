@@ -37,6 +37,19 @@ bool Fail(std::string* error, std::string message) {
   return false;
 }
 
+// The directory that holds `root`. A trailing separator or a dot names the
+// same directory, but parent_path() alone would return `root` itself.
+std::filesystem::path ParentDirectory(const std::filesystem::path& root) {
+  std::error_code error;
+  std::filesystem::path path = std::filesystem::absolute(root, error);
+  if (error)
+    path = root;
+  path = path.lexically_normal();
+  if (!path.has_filename())
+    path = path.parent_path();
+  return path.parent_path();
+}
+
 std::vector<std::size_t> Sizes(const json::Value* array) {
   std::vector<std::size_t> result;
   if (array != nullptr && array->is_array()) {
@@ -71,7 +84,7 @@ std::optional<ModelPaths> ResolveSheetSage2Paths(
   // `gufo model install` puts the encoder in mert/; a Hugging Face download
   // beside the model is a sibling MERT-v2-FullSong.
   paths.mert = IsMertDirectory(root / "mert") ? root / "mert"
-                                              : root.parent_path() / "MERT-v2-FullSong";
+                                              : ParentDirectory(root) / "MERT-v2-FullSong";
   if (!mert_root.empty())
     paths.mert = mert_root;
   if (!IsMertDirectory(paths.mert)) {
