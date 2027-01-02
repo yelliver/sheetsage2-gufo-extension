@@ -294,6 +294,30 @@ __global__ void WriteCacheRowKernel(const float* src, float* dst,
   dst[(head * max_out + row) * head_dim + d] = src[index];
 }
 
+__global__ void WriteCacheRowsKernel(const float* src, float* dst,
+                                     std::size_t row, std::size_t count,
+                                     std::size_t max_out, std::size_t head_dim,
+                                     std::size_t heads) {
+  const std::size_t index =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  const std::size_t width = heads * head_dim;
+  if (index >= count * width) {
+    return;
+  }
+  const std::size_t r = index / width;
+  const std::size_t head = index % width / head_dim;
+  const std::size_t d = index % head_dim;
+  dst[(head * max_out + row + r) * head_dim + d] = src[index];
+}
+
+__global__ void CausalMaskKernel(float* scores, std::size_t size) {
+  const std::size_t index =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (index < size * size && index % size > index / size) {
+    scores[index] = -INFINITY;
+  }
+}
+
 }  // namespace
 
 void LaunchLayerNorm(const float* x, const float* w, const float* b, float* y,
@@ -406,13 +430,30 @@ void LaunchWriteCacheRow(const float* src, float* dst, std::size_t row,
   RequireHip(hipGetLastError(), "cache row");
 }
 
+void LaunchWriteCacheRows(const float* src, float* dst, std::size_t row,
+                          std::size_t count, std::size_t max_out,
+                          std::size_t head_dim, std::size_t heads,
+                          hipStream_t stream) {
+  WriteCacheRowsKernel<<<dim3(static_cast<unsigned>(
+                             Blocks(count * heads * head_dim))),
+                         dim3(kThreads), 0, stream>>>(src, dst, row, count,
+                                                      max_out, head_dim, heads);
+  RequireHip(hipGetLastError(), "cache rows");
+}
+
+void LaunchCausalMask(float* scores, std::size_t size, hipStream_t stream) {
+  CausalMaskKernel<<<dim3(static_cast<unsigned>(Blocks(size * size))),
+                     dim3(kThreads), 0, stream>>>(scores, size);
+  RequireHip(hipGetLastError(), "causal mask");
+}
+
 __global__ void RowDotKernel(const float* __restrict__ a,
                              std::size_t a_head_stride, std::size_t lda,
                              std::size_t col_step, const float* __restrict__ x,
                              std::size_t x_head_stride, std::size_t k,
                              float* __restrict__ y,
                              std::size_t y_head_stride, std::size_t rows,
-                             float scale) {
+                             float scale, const float* __restrict__ bias) {
   const std::size_t head = blockIdx.y;
   const std::size_t row =
       static_cast<std::size_t>(blockIdx.x) * 4 + threadIdx.x / 32;
@@ -430,7 +471,8 @@ __global__ void RowDotKernel(const float* __restrict__ a,
     acc += __shfl_xor(acc, offset);
   }
   if (lane == 0) {
-    y[head * y_head_stride + row] = scale * acc;
+    const float dot = scale * acc;
+    y[head * y_head_stride + row] = bias == nullptr ? dot : dot + bias[row];
   }
 }
 
@@ -438,12 +480,13 @@ void LaunchRowDot(const float* a, std::size_t a_head_stride, std::size_t lda,
                   std::size_t col_step, const float* x,
                   std::size_t x_head_stride, std::size_t k, float* y,
                   std::size_t y_head_stride, std::size_t rows,
-                  std::size_t heads, float scale, hipStream_t stream) {
+                  std::size_t heads, float scale, hipStream_t stream,
+                  const float* bias) {
   RowDotKernel<<<dim3(static_cast<unsigned>((rows + 3) / 4),
                       static_cast<unsigned>(heads)),
                  dim3(128), 0, stream>>>(a, a_head_stride, lda, col_step, x,
                                          x_head_stride, k, y, y_head_stride,
-                                         rows, scale);
+                                         rows, scale, bias);
   RequireHip(hipGetLastError(), "row dot");
 }
 

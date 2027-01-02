@@ -8,15 +8,17 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <tuple>
 #include <vector>
 
+#include <gufo/ext/cancellable_gate.hpp>
 #include <gufo/ext/memory_need.hpp>
 #include "audio.hpp"
 #include "config.hpp"
+#include "export.hpp"
 #include "grammar.hpp"
 #include "hip/blas.hpp"
 #include "hip/kernels.hpp"
@@ -51,6 +53,8 @@ constexpr double kLookaheadSeconds = 100.0;
 
 class SheetSage2Runtime::Impl {
  public:
+  RuntimeOptions options;
+
   [[nodiscard]] std::size_t MaxOutputTokens() const {
     return head.max_output_tokens;
   }
@@ -62,7 +66,7 @@ class SheetSage2Runtime::Impl {
         throw std::invalid_argument(
             "SheetSage2 mel features must fill one window");
       }
-      Encode(mel);
+      Encode(mel, {});
       RequireHip(hipStreamSynchronize(stream), "encoder sync");
       out->resize(t_frames * head.hidden);
       RequireHip(hipMemcpy(out->data(), memory,
@@ -132,6 +136,7 @@ class SheetSage2Runtime::Impl {
     if (!mert_file) {
       return false;
     }
+    store.Reserve(StagedFloats(*mert_file, *head_file));
     if (!LoadMert(*mert_file, *head_file, mert, head.lora_scale,
                   head.lora_rank, &store, &mel, error)) {
       return false;
@@ -202,8 +207,13 @@ class SheetSage2Runtime::Impl {
     *result = {};
     const Clock::time_point total_begin = Clock::now();
     const Clock::time_point lock_begin = Clock::now();
-    std::unique_lock<std::mutex> lock(transcribe_mutex);
+    // One request at a time; a queued one can be cancelled while it waits.
+    const auto lease = gate.Acquire(is_cancelled, error);
     result->timings.queue_ms = Milliseconds(lock_begin, Clock::now());
+    if (!lease) {
+      result->timings.total_ms = Milliseconds(total_begin, Clock::now());
+      return false;
+    }
 
     bool invalid_audio = false;
     try {
@@ -247,6 +257,11 @@ class SheetSage2Runtime::Impl {
       const double length = head.window_seconds;
       std::vector<std::uint32_t> task_prefix = TaskPrefix();
       std::vector<NotEvent> stitched;
+      // What the result lacks, for the client.
+      std::string missing;
+      const auto note = [&missing](const std::string& reason) {
+        missing += (missing.empty() ? "" : "; ") + reason;
+      };
       double start = 0.0, accepted = 0.0;
       for (std::size_t index = 0;; index++) {
         CheckCancellation(is_cancelled);
@@ -274,7 +289,7 @@ class SheetSage2Runtime::Impl {
             Milliseconds(mel_begin, Clock::now());
 
         const Clock::time_point encode_begin = Clock::now();
-        Encode(mel_features);
+        Encode(mel_features, is_cancelled);
         PrepareDecoder();
         // The encoder launches are asynchronous; drain them here so the
         // encoder phase carries its GPU time and the decoder is not charged
@@ -300,8 +315,11 @@ class SheetSage2Runtime::Impl {
 
         const Clock::time_point generate_begin = Clock::now();
         std::vector<std::uint32_t> tokens, generated;
-        Generate(prefix, stop_time, request.max_new_tokens, is_cancelled,
-                 &tokens, &generated);
+        if (!Generate(prefix, stop_time, request.max_new_tokens, is_cancelled,
+                      &tokens, &generated)) {
+          note("window " + std::to_string(index + 1) +
+               " reached the token limit; the rest of its music is missing");
+        }
         result->timings.text_decoder_ms +=
             Milliseconds(generate_begin, Clock::now());
         result->prompt_tokens += prefix.size();
@@ -333,10 +351,28 @@ class SheetSage2Runtime::Impl {
 
       result->generated_token_count = result->generated_ids.size();
       std::string abc, render_error;
-      if (!RenderAbc(stitched, duration, false, &abc, &render_error)) {
-        throw std::runtime_error(render_error);
+      if (!RenderAbc(stitched, duration, options.melody_only, &abc,
+                     &render_error)) {
+        // The events are still good without a score, as in the reference. The
+        // reason goes out as an ABC comment, so plain text shows it too.
+        abc = "% No ABC score: " + render_error + "\n";
+        note("no ABC score: " + render_error);
       }
       result->text = std::move(abc);
+      result->decoded = EventsTsv(stitched);
+      result->report_raw_model_text = true;
+      for (SongSection& section : SongSections(stitched, duration)) {
+        result->segments.push_back(
+            {section.start, section.end, std::move(section.label), std::nullopt});
+      }
+      if (!result->segments.empty()) {
+        result->segment_timestamp_source =
+            ext::TranscriptionTimestampSource::kNative;
+      }
+      if (!missing.empty()) {
+        result->incomplete = true;
+        result->timestamp_failure_reason = std::move(missing);
+      }
       result->sample_rate = kSampleRate;
       result->timings.total_ms = Milliseconds(total_begin, Clock::now());
       ext::TranscriptionDeviceProof proof;
@@ -424,21 +460,27 @@ class SheetSage2Runtime::Impl {
   // Y[rows][out] = X[rows][in] W^T + bias, the derived row-major pattern:
   // gemm(T, N, out, rows, in, W lda=in, X ldb=in, Y ldc=out). A single row
   // goes through the row-dot kernel instead: rocBLAS on gfx1151 has no
-  // loadable FP32 kernel for a one-column result.
+  // loadable FP32 kernel for a one-column result. That kernel adds the bias
+  // itself, which saves the decoder a launch per projection.
   void Linear(std::size_t rows, std::size_t out, std::size_t in,
               const float* x, const float* w, const float* bias, float* y) {
     if (rows == 1) {
-      LaunchRowDot(w, 0, in, 0, x, 0, in, y, 0, out, 1, 1.0F, stream);
-    } else {
-      blas.Gemm(HIPBLAS_OP_T, HIPBLAS_OP_N, out, rows, in, 1.0F, w, in, x,
-                in, 0.0F, y, out);
+      LaunchRowDot(w, 0, in, 0, x, 0, in, y, 0, out, 1, 1.0F, stream, bias);
+      return;
     }
+    blas.Gemm(HIPBLAS_OP_T, HIPBLAS_OP_N, out, rows, in, 1.0F, w, in, x, in,
+              0.0F, y, out);
     if (bias != nullptr) {
       LaunchAddBias(y, bias, y, rows, out, stream);
     }
   }
 
-  void Encode(const std::vector<float>& mel) {
+  // The launches are asynchronous, so cancellation is only useful once the GPU
+  // has caught up: drain the stream every few layers and check there.
+  static constexpr std::size_t kLayersPerCheck = 4;
+
+  void Encode(const std::vector<float>& mel,
+              const ext::CancellationCheck& is_cancelled) {
     RequireHip(hipMemcpy(mel_dev, mel.data(), mel.size() * sizeof(float),
                          hipMemcpyHostToDevice),
                "hipMemcpy mel");
@@ -499,6 +541,10 @@ class SheetSage2Runtime::Impl {
     float* mix_x = x;  // the subsampled state, weight mix_weights[0]
     LaunchScaleAdd(mixed, mix_x, mix_weights[0], t_frames * hidden, stream);
     for (std::size_t l = 0; l < mert.layers; l++) {
+      if (is_cancelled && l % kLayersPerCheck == 0) {
+        RequireHip(hipStreamSynchronize(stream), "encoder sync");
+        CheckCancellation(is_cancelled);
+      }
       const MertLayerWeights& layer = mert_w.layers[l];
       // FFN 1 at half scale. The expansion lives in w3: w2 carries the layer
       // input state of the first conformer layer and must survive to its
@@ -575,7 +621,91 @@ class SheetSage2Runtime::Impl {
     }
   }
 
-  void DecodeStep(std::uint32_t token, std::size_t pos) {
+  // Prefixes at least this long are prefilled in one pass. The task prefix is
+  // shorter, so a one-window song decodes exactly as the oracle checks it.
+  static constexpr std::size_t kMinimumPrefill = 32;
+
+  /// Fills the self-attention cache with tokens [0, count) in one pass over
+  /// the decoder: DecodeStep for every position at once, without logits. It
+  /// borrows encoder buffers, which are free once PrepareDecoder has run, and
+  /// goes through GEMM where DecodeStep uses row dots, so the cache matches
+  /// within float rounding. `count` must be at least two: rocBLAS has no
+  /// single-column FP32 kernel on gfx1151.
+  void Prefill(const std::vector<std::uint32_t>& tokens, std::size_t count) {
+    if (count < 2 || count > max_out || count > t_frames) {
+      throw std::runtime_error("SheetSage2 cannot prefill " +
+                               std::to_string(count) + " tokens");
+    }
+    const std::size_t hidden = head.hidden;
+    const std::size_t heads = head.heads;
+    const std::size_t head_dim = hidden / heads;
+    const float eps = mert.layer_norm_epsilon;
+    const float scale = 1.0F / std::sqrt(static_cast<float>(head_dim));
+    float* h = w1;
+    float* wide = w2;
+    float* out = w3;
+    for (std::size_t i = 0; i < count; i++) {
+      LaunchEmbedAdd(head_w.embed, head_w.positions, h + i * hidden, tokens[i],
+                     static_cast<std::uint32_t>(i + 2), hidden, stream);
+    }
+    LaunchLayerNorm(h, head_w.emb_ln_w, head_w.emb_ln_b, h, count, hidden, eps,
+                    stream);
+    // One head: scores with the keys contiguous per query, then the values.
+    const auto attend = [&](const float* keys, const float* values,
+                            std::size_t stride, std::size_t rows, bool causal,
+                            std::size_t offset) {
+      blas.Gemm(HIPBLAS_OP_T, HIPBLAS_OP_N, rows, count, head_dim, scale, keys,
+                stride, q_buf + offset, hidden, 0.0F, scores, rows);
+      if (causal) {
+        LaunchCausalMask(scores, count, stream);
+      }
+      LaunchSoftmaxRows(scores, count, rows, rows, stream);
+      blas.Gemm(HIPBLAS_OP_N, HIPBLAS_OP_N, head_dim, count, rows, 1.0F, values,
+                stride, scores, rows, 0.0F, attn_out + offset, hidden);
+    };
+    for (int l = 0; l < 6; l++) {
+      const DecoderLayerWeights& layer = head_w.layers[l];
+      Linear(count, hidden, hidden, h, layer.sa_q_w, layer.sa_q_b, q_buf);
+      Linear(count, hidden, hidden, h, layer.sa_k_w, layer.sa_k_b, k_buf);
+      Linear(count, hidden, hidden, h, layer.sa_v_w, layer.sa_v_b, v_buf);
+      LaunchWriteCacheRows(k_buf, self_k[l], 0, count, max_out, head_dim, heads,
+                           stream);
+      LaunchWriteCacheRows(v_buf, self_v[l], 0, count, max_out, head_dim, heads,
+                           stream);
+      for (std::size_t n = 0; n < heads; n++) {
+        const std::size_t cache = n * max_out * head_dim;
+        attend(self_k[l] + cache, self_v[l] + cache, head_dim, count, true,
+               n * head_dim);
+      }
+      Linear(count, hidden, hidden, attn_out, layer.sa_o_w, layer.sa_o_b, out);
+      LaunchAddResidual(h, out, count * hidden, stream);
+      LaunchLayerNorm(h, layer.sa_ln_w, layer.sa_ln_b, h, count, hidden, eps,
+                      stream);
+
+      Linear(count, hidden, hidden, h, layer.ca_q_w, layer.ca_q_b, q_buf);
+      for (std::size_t n = 0; n < heads; n++) {
+        attend(mem_k[l] + n * head_dim, mem_v[l] + n * head_dim, hidden,
+               t_frames, false, n * head_dim);
+      }
+      Linear(count, hidden, hidden, attn_out, layer.ca_o_w, layer.ca_o_b, out);
+      LaunchAddResidual(h, out, count * hidden, stream);
+      LaunchLayerNorm(h, layer.ca_ln_w, layer.ca_ln_b, h, count, hidden, eps,
+                      stream);
+
+      Linear(count, head.intermediate, hidden, h, layer.fc1_w, layer.fc1_b,
+             wide);
+      LaunchGeluErf(wide, count * head.intermediate, stream);
+      Linear(count, hidden, head.intermediate, wide, layer.fc2_w, layer.fc2_b,
+             out);
+      LaunchAddResidual(h, out, count * hidden, stream);
+      LaunchLayerNorm(h, layer.final_ln_w, layer.final_ln_b, h, count, hidden,
+                      eps, stream);
+    }
+  }
+
+  /// Decodes `token` at `pos` into the cache; the logits only when asked for,
+  /// since those of a prefix token are never read.
+  void DecodeStep(std::uint32_t token, std::size_t pos, bool want_logits) {
     if (pos >= max_out) {
       throw std::runtime_error("SheetSage2 decoder position " +
                                std::to_string(pos) + " exceeds " +
@@ -643,21 +773,29 @@ class SheetSage2Runtime::Impl {
                       hidden, eps, stream);
     }
 
+    if (!want_logits) {
+      return;
+    }
     // The tied output projection: logits = embedding @ h.
     LaunchRowDot(head_w.embed, 0, hidden, 0, dec_h, 0, hidden, logits, 0,
                  head.vocabulary, 1, 1.0F, stream);
   }
 
-  void Generate(const std::vector<std::uint32_t>& prefix, double stop_time,
+  /// Returns false when the token budget ran out before the stream ended.
+  bool Generate(const std::vector<std::uint32_t>& prefix, double stop_time,
                 std::size_t max_new_tokens,
                 const ext::CancellationCheck& is_cancelled,
                 std::vector<std::uint32_t>* tokens,
                 std::vector<std::uint32_t>* generated) {
     tokens->assign(prefix.begin(), prefix.end());
-    std::size_t pos = 0;
-    for (std::size_t i = 0; i + 1 < prefix.size(); i++) {
-      DecodeStep(prefix[i], pos);
-      pos++;
+    // Everything but the last prefix token, whose logits start the stream.
+    std::size_t pos = prefix.size() - 1;
+    if (pos >= kMinimumPrefill) {
+      Prefill(prefix, pos);
+    } else {
+      for (std::size_t i = 0; i < pos; i++) {
+        DecodeStep(prefix[i], i, false);
+      }
     }
     Grammar grammar;
     std::size_t out_index = 0;
@@ -673,7 +811,7 @@ class SheetSage2Runtime::Impl {
     std::vector<char> allowed(head.vocabulary);
     while (tokens->size() < budget) {
       CheckCancellation(is_cancelled);
-      DecodeStep(token, pos);
+      DecodeStep(token, pos, true);
       pos++;
       RequireHip(hipMemcpy(logits_host.data(), logits,
                            logits_host.size() * sizeof(float),
@@ -706,10 +844,12 @@ class SheetSage2Runtime::Impl {
         break;
       }
     }
-    if (tokens->back() != kEosToken) {
-      tokens->push_back(kEosToken);
-      generated->push_back(kEosToken);
+    if (tokens->back() == kEosToken) {
+      return true;
     }
+    tokens->push_back(kEosToken);
+    generated->push_back(kEosToken);
+    return false;
   }
 
   HeadConfig head;
@@ -720,7 +860,7 @@ class SheetSage2Runtime::Impl {
   HeadWeights head_w;
   std::vector<float> mix_weights;
   std::string device_name;
-  std::mutex transcribe_mutex;
+  gufo::core::CancellableGate gate;
 
   hipStream_t stream{nullptr};
   Blas blas;
@@ -742,9 +882,10 @@ class SheetSage2Runtime::Impl {
 
 std::unique_ptr<SheetSage2Runtime> SheetSage2Runtime::Create(
     const std::string& model_root, const std::string& mert_root,
-    std::string* error) {
+    std::string* error, const RuntimeOptions& options) {
   auto runtime = std::unique_ptr<SheetSage2Runtime>(new SheetSage2Runtime());
   runtime->impl_ = std::make_unique<Impl>();
+  runtime->impl_->options = options;
   try {
     if (!runtime->impl_->Create(model_root, mert_root, error)) {
       return nullptr;

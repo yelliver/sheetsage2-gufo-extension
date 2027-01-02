@@ -84,16 +84,28 @@ void LaunchWriteCacheRow(const float* src, float* dst, std::size_t row,
                          std::size_t max_out, std::size_t head_dim,
                          std::size_t heads, hipStream_t stream);
 
+/// LaunchWriteCacheRow for `count` consecutive rows from `row` on: `src` is
+/// [count][heads * head_dim].
+void LaunchWriteCacheRows(const float* src, float* dst, std::size_t row,
+                          std::size_t count, std::size_t max_out,
+                          std::size_t head_dim, std::size_t heads,
+                          hipStream_t stream);
+
+/// Hides later positions from a [size][size] score matrix, one query per row:
+/// entries right of the diagonal become -infinity.
+void LaunchCausalMask(float* scores, std::size_t size, hipStream_t stream);
+
 /// Batched row dots: `y[head][i] = scale * dot(a + head * a_head_stride +
 /// head * col_step + i * lda, x + head * x_head_stride, k)` over `rows` rows
-/// of every head. One warp per row. This stands in for the GEMV of the
+/// of every head, plus `bias[i]` when `bias` is not null. One warp per row. This stands in for the GEMV of the
 /// decoder, whose single-column rocBLAS FP32 kernels do not load on
 /// gfx1151.
 void LaunchRowDot(const float* a, std::size_t a_head_stride, std::size_t lda,
                   std::size_t col_step, const float* x,
                   std::size_t x_head_stride, std::size_t k, float* y,
                   std::size_t y_head_stride, std::size_t rows,
-                  std::size_t heads, float scale, hipStream_t stream);
+                  std::size_t heads, float scale, hipStream_t stream,
+                  const float* bias = nullptr);
 
 /// Batched weighted column sums: `y[head][d] = sum_i x[head * x_head_stride +
 /// i] * a[head * a_head_stride + head * col_step + i * lda + d]` over `rows`
