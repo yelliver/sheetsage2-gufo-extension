@@ -1,13 +1,18 @@
 // CPU contracts of the SheetSage2 port: the task-prefix protocol against the
 // verified tokenizer sidecar and the compiled-in table invariants the grammar
-// and the ABC renderer share, and the overlap prefix's timestamp
-// rounding. The oracle test stages the same prefix against
+// and the ABC renderer share, the overlap prefix's timestamp rounding and the
+// encoder directory lookup. The oracle test stages the same prefix against
 // the official tokenizer's own ids.
+#include <chrono>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
+#include <system_error>
 #include <vector>
 
+#include "config.hpp"
 #include "grammar.hpp"
 #include "tokenizer.hpp"
 
@@ -122,12 +127,44 @@ void TestOverlapTimestampRounding() {
          "a timestamp scales by the grid rate in one step");
 }
 
+void TestEncoderLookup() {
+  namespace fs = std::filesystem;
+  const fs::path root =
+      fs::temp_directory_path() /
+      ("sheetsage2_cpu_test_" +
+       std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  const auto checkpoint = [](const fs::path& directory, const char* type) {
+    fs::create_directories(directory);
+    std::ofstream(directory / "config.json") << "{\"model_type\": \"" << type << "\"}";
+    std::ofstream(directory / "model.safetensors") << "x";
+  };
+  const fs::path model = root / "SheetSage2";
+  const fs::path mert = root / "MERT-v2-FullSong";
+  checkpoint(model, "sheetsage2");
+  checkpoint(mert, "mert2");
+  const auto finds_sibling = [&](const fs::path& path) {
+    std::string error;
+    const auto paths = sheetsage2::ResolveSheetSage2Paths(path, {}, &error);
+    std::error_code ignored;
+    return paths && fs::equivalent(paths->mert, mert, ignored);
+  };
+  Expect(finds_sibling(model), "the sibling encoder resolves");
+  Expect(finds_sibling(model / ""), "a trailing separator keeps the sibling encoder");
+  const fs::path previous = fs::current_path();
+  fs::current_path(model);
+  Expect(finds_sibling("."), "the current directory keeps the sibling encoder");
+  fs::current_path(previous);
+  std::error_code ignored;
+  fs::remove_all(root, ignored);
+}
+
 }  // namespace
 
 int main() {
   TestTaskPrefix();
   TestTables();
   TestOverlapTimestampRounding();
+  TestEncoderLookup();
   if (failures != 0) {
     std::cout << failures << " failure(s)\n";
     return 1;
