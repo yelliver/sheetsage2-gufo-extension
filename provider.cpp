@@ -65,9 +65,11 @@ std::unique_ptr<ext::AsrRunner> CreateSheetSage2RunnerWithOptions(
       ext::FindOption<std::string>(options.provider_options, "--mert-model");
   const bool* melody_only =
       ext::FindOption<bool>(options.provider_options, "--melody-only");
+  const bool* bf16 = ext::FindOption<bool>(options.provider_options, "--bf16");
   auto runtime = hip::SheetSage2Runtime::Create(
       options.model_root, mert_model != nullptr ? *mert_model : std::string(),
-      error, {.melody_only = melody_only != nullptr && *melody_only});
+      error, {.melody_only = melody_only != nullptr && *melody_only,
+              .bf16 = bf16 != nullptr && *bf16});
   if (!runtime) {
     return nullptr;
   }

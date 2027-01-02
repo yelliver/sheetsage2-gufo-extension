@@ -33,6 +33,10 @@ void LaunchScaleAdd(float* x, const float* delta, float scale,
 /// `x = 0.5 * x * (1 + erf(x / sqrt(2)))`, element-wise, in place.
 void LaunchGeluErf(float* x, std::size_t count, hipStream_t stream);
 
+/// `y = bf16(x)`, element-wise, rounded to nearest even.
+void LaunchCastBf16(const float* x, std::uint16_t* y, std::size_t count,
+                    hipStream_t stream);
+
 /// The gated linear unit of the conv module: `y[t][c] = pw[t][c] *
 /// sigmoid(pw[t][cols + c])` over a [rows][2 * cols] input.
 void LaunchGlu(const float* pw, float* y, std::size_t rows, std::size_t cols,

@@ -40,4 +40,18 @@ void Blas::Gemm(hipblasOperation_t trans_a, hipblasOperation_t trans_b,
                            &beta, c, static_cast<int>(ldc)));
 }
 
+void Blas::GemmBf16(hipblasOperation_t trans_a, hipblasOperation_t trans_b,
+                    std::size_t m, std::size_t n, std::size_t k,
+                    const std::uint16_t* a, std::size_t lda,
+                    const std::uint16_t* b, std::size_t ldb, float* c,
+                    std::size_t ldc) const {
+  const float alpha = 1.0F;
+  const float beta = 0.0F;
+  RequireBlas(hipblasGemmEx(
+      handle_, trans_a, trans_b, static_cast<int>(m), static_cast<int>(n),
+      static_cast<int>(k), &alpha, a, HIP_R_16BF, static_cast<int>(lda), b,
+      HIP_R_16BF, static_cast<int>(ldb), &beta, c, HIP_R_32F,
+      static_cast<int>(ldc), HIPBLAS_COMPUTE_32F, HIPBLAS_GEMM_DEFAULT));
+}
+
 }  // namespace gufo::models::sheetsage2::hip
