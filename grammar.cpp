@@ -381,9 +381,9 @@ std::vector<std::uint32_t> OverlapPrefix(
     for (int f = 0; f < kFieldIndex(NotField::kCount); f++)
       fields[f] = e.field_tokens[f];
     if (!fields[kFieldIndex(NotField::kTimestamp)].empty()) {
-      int time_id = static_cast<int>(std::lround(
-          (e.time - window_start) *
-          static_cast<double>(time.end - time.start) / tables::AudioLengthSeconds()));
+      // Ties round to even, like the reference's round().
+      int time_id = static_cast<int>(
+          std::nearbyint((e.time - window_start) * tables::TimeHz()));
       time_id = std::max(0, std::min(time_id, static_cast<int>(time.end - time.start) - 1));
       fields[kFieldIndex(NotField::kTimestamp)] = {
           time.start + static_cast<std::uint32_t>(time_id)};
