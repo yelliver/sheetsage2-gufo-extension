@@ -1,6 +1,7 @@
 // CPU contracts of the SheetSage2 port: the task-prefix protocol against the
 // verified tokenizer sidecar and the compiled-in table invariants the grammar
-// and the ABC renderer share. The oracle test stages the same prefix against
+// and the ABC renderer share, and the overlap prefix's timestamp
+// rounding. The oracle test stages the same prefix against
 // the official tokenizer's own ids.
 #include <cstdint>
 #include <iostream>
@@ -96,11 +97,37 @@ void TestTables() {
          "the subbeat tables are populated");
 }
 
+// The timestamp id the overlap prefix gives one event at `time`, or -1.
+std::int64_t PrefixTimeId(double time, double window_start) {
+  const sheetsage2::TokenBlock block = sheetsage2::tables::Time();
+  sheetsage2::NotEvent event;
+  event.time = time;
+  event.has_timestamp = true;
+  event.field_tokens[static_cast<std::size_t>(sheetsage2::NotField::kTimestamp)] = {
+      block.start};
+  int base = 0;
+  for (const std::uint32_t token : sheetsage2::OverlapPrefix(
+           sheetsage2::TaskPrefix(), {event}, window_start, time + 1.0, &base)) {
+    if (block.Contains(token))
+      return block.ValueOf(token);
+  }
+  return -1;
+}
+
+void TestOverlapTimestampRounding() {
+  // The wanted ids are Python's round((time - window_start) * 100).
+  Expect(PrefixTimeId(1.125, 0.0) == 112, "a timestamp tie rounds down to even");
+  Expect(PrefixTimeId(1.375, 0.0) == 138, "a timestamp tie rounds up to even");
+  Expect(PrefixTimeId(301.87, 5.705) == 29617,
+         "a timestamp scales by the grid rate in one step");
+}
+
 }  // namespace
 
 int main() {
   TestTaskPrefix();
   TestTables();
+  TestOverlapTimestampRounding();
   if (failures != 0) {
     std::cout << failures << " failure(s)\n";
     return 1;
