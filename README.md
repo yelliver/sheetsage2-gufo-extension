@@ -40,8 +40,11 @@ without it.
 
 ```sh
 gufo transcribe -m <SheetSage2 snapshot> --mert-model <MERT-v2-FullSong snapshot> song.wav
-gufo serve asr   # then POST /v1/audio/transcriptions, model id "sheetsage2"
+gufo serve asr --model sheetsage2   # then POST /v1/audio/transcriptions
 ```
+
+The model takes no text input: the `language` and `prompt` request fields are
+accepted for OpenAI clients that always send them, and have no effect.
 
 `gufo model install sheetsage2` fetches both pinned snapshots (revisions in
 `models.lock.json`).

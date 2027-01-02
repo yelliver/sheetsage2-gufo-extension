@@ -103,5 +103,7 @@ if(TARGET sheetsage2_hip_oracle_test)
 endif()
 
 # Source extensions own installation of their additional data and notices.
-install(FILES "${GUFO_EXTENSION_BUILD_ROOT}/LICENSE"
+install(FILES
+  "${GUFO_EXTENSION_BUILD_ROOT}/LICENSE"
+  "${GUFO_EXTENSION_BUILD_ROOT}/THIRD_PARTY_NOTICES.md"
   DESTINATION share/licenses/gufo/extensions/sheetsage2)
