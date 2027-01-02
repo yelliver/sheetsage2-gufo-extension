@@ -132,6 +132,7 @@ class SheetSage2Runtime::Impl {
     if (!mert_file) {
       return false;
     }
+    store.Reserve(StagedFloats(*mert_file, *head_file));
     if (!LoadMert(*mert_file, *head_file, mert, head.lora_scale,
                   head.lora_rank, &store, &mel, error)) {
       return false;
