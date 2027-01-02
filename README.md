@@ -48,8 +48,11 @@ gufo serve asr   # then POST /v1/audio/transcriptions, model id "sheetsage2"
 
 ## Tests
 
-- `sheetsage2_cpu_test` — tokenizer tables, grammar and ABC rendering;
-  needs no weights.
+- `sheetsage2_cpu_test` — tokenizer tables, task prefix, timestamp rounding and
+  model path lookup; needs no weights.
+- `sheetsage2_notation_test` — grammar, window stitching and ABC rendering
+  against the official Python code, on synthetic token streams; needs no
+  weights. `reference/generate_golden.py` writes its fixture.
 - `sheetsage2_hip_oracle_test` — exact-match oracle against the official
   pipeline outputs. Needs `SHEETSAGE2_ORACLE_DIR` (official outputs),
   `SHEETSAGE2_MODEL_DIR` and `SHEETSAGE2_MERT_DIR`; exits 77 (skip) without
