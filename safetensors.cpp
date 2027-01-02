@@ -2,8 +2,9 @@
 
 #include <algorithm>
 #include <bit>
+#include <cstddef>
 #include <cstring>
-#include <gufo/ext/json.hpp>
+#include <gufo/ext/safetensors.hpp>
 #include <stdexcept>
 
 namespace gufo::models::sheetsage2 {
@@ -21,40 +22,19 @@ std::unique_ptr<SafetensorsFile> SafetensorsFile::Open(
   if (!result->file_.valid())
     return fail(open_error.empty() ? "cannot map file" : open_error);
   const std::uint8_t* data = result->file_.data();
-  const std::size_t size = result->file_.size();
-  if (size < 8)
-    return fail("not a safetensors file");
-  std::uint64_t header = 0;
-  std::memcpy(&header, data, sizeof(header));
-  if (header == 0 || header > size - 8 || header > (100ULL << 20))
-    return fail("invalid safetensors header length");
-  result->payload_offset_ = 8 + static_cast<std::size_t>(header);
-  const std::size_t payload = size - result->payload_offset_;
+  // Gufo's reader checks that every tensor's bytes match its type and shape
+  // and that the tensors tile the payload.
   try {
-    const json::Value root =
-        json::parse(std::string_view(reinterpret_cast<const char*>(data + 8),
-                                     static_cast<std::size_t>(header)));
-    if (!root.is_object())
-      return fail("safetensors header is not an object");
-    for (const auto& [name, entry] : root.members()) {
-      if (name == "__metadata__")
-        continue;
-      const json::Value* offsets = entry.find("data_offsets");
-      const json::Value* shape = entry.find("shape");
-      if (offsets == nullptr || !offsets->is_array() || offsets->size() != 2 ||
-          shape == nullptr || !shape->is_array())
-        return fail("malformed tensor entry " + name);
-      TensorInfo info;
-      info.dtype = entry.member_str("dtype");
-      const std::uint64_t begin = offsets->items()[0].as_size(0);
-      const std::uint64_t end = offsets->items()[1].as_size(0);
-      if (end < begin || end > payload)
-        return fail("tensor " + name + " is outside the payload");
-      info.offset = begin;
-      info.bytes = end - begin;
-      for (const auto& dimension : shape->items())
-        info.shape.push_back(dimension.as_size(0));
-      result->tensors_.emplace(name, std::move(info));
+    const safetensors::Header header = safetensors::Parse(
+        {reinterpret_cast<const std::byte*>(data), result->file_.size()});
+    result->payload_offset_ = static_cast<std::size_t>(header.payload_offset);
+    for (const safetensors::Tensor& tensor : header.tensors) {
+      result->tensors_.emplace(
+          tensor.name,
+          TensorInfo{.dtype = std::string(safetensors::Name(tensor.dtype)),
+                     .shape = tensor.shape,
+                     .offset = tensor.begin,
+                     .bytes = tensor.end - tensor.begin});
     }
   } catch (const std::exception& exception) {
     return fail(exception.what());
